@@ -22,6 +22,12 @@
 	status = "disabled";
 };
 
+/* SD */
+&sd_emmc_b {
+	status = "okay";
+	max-frequency = <25000000>; 
+};
+
 /* eMMC */
 &sd_emmc_c {
 	status = "okay";
