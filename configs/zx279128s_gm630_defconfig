@@ -14,9 +14,16 @@ CONFIG_OF_EMBED=y
 CONFIG_SYS_LOAD_ADDR=0x44000000
 CONFIG_SYS_BOOTM_LEN=0x2000000
 
-# Environment: nowhere (no writable env needed; bootcmd comes from DT/extlinux)
-CONFIG_ENV_IS_NOWHERE=y
+# Environment: kept in the last 128 KiB erase block of the "others"
+# partition (0x4200000..0x4800000), i.e. device offset 0x47E0000.
+# CONFIG_ENV_RANGE covers exactly that one block; if it ever turns out to be
+# a bad block, widen it to 0x40000 and move CONFIG_ENV_OFFSET back one block
+# (0x47C0000) so saveenv has somewhere to go.
+CONFIG_ENV_IS_IN_NAND=y
+CONFIG_ENV_OFFSET=0x47E0000
 CONFIG_ENV_SIZE=0x2000
+CONFIG_ENV_RANGE=0x20000
+CONFIG_CMD_SAVEENV=y
 
 # Serial (ZTE UART with correct register offsets) + debug UART
 CONFIG_DM_SERIAL=y

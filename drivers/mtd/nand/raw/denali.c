@@ -1172,6 +1172,35 @@ static int denali_ecc_setup(struct mtd_info *mtd, struct nand_chip *chip,
 			       mtd->oobsize);
 
 		if (!chip->ecc.size && !chip->ecc.strength) {
+			/*
+			 * Priority 2: geometry the flash reports about itself
+			 * (ONFI/JEDEC parameter page, or a nand_ids[] entry
+			 * that carries NAND_ECC_INFO).  This is what makes a
+			 * board with a different chip work without touching
+			 * the driver.
+			 *
+			 * Known exception: the GM630's FMND2G08U3D (f8 da).
+			 * Its existing content is 4-bit/512B (the OEM loader
+			 * and the ZTE kernel both decode it that way), but an
+			 * ONFI parameter page reports the chip's *maximum*
+			 * capability and may well say 8-bit.  Letting the
+			 * chip "self-configure" here would silently re-break
+			 * this very board, so that ID is pinned below.
+			 */
+			int known_gm630 = (chip->id.data[0] == 0xf8 &&
+					   chip->id.data[1] == 0xda);
+
+			if (!known_gm630 && chip->ecc_step_ds &&
+			    chip->ecc_strength_ds &&
+			    !nand_match_ecc_req(chip, denali->ecc_caps,
+						oobavail)) {
+				printf("Denali: ECC from flash ID: %d-bit/%dB (was %d-bit/%dB requested)\n",
+				       chip->ecc.strength, chip->ecc.size,
+				       chip->ecc_strength_ds, chip->ecc_step_ds);
+				return 0;
+			}
+
+			/* Priority 3: measured default for this board. */
 			chip->ecc.size = 512;
 			chip->ecc.strength = 4;
 			forced = 1;
