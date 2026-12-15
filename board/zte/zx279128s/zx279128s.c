@@ -108,27 +108,31 @@ int print_cpuinfo(void)
 }
 
 /*
- * Hard-reset the SoC: combine every reset mechanism known to work on this
- * SoC and print a register-level trace so a failing board tells us exactly
- * which stage it hangs at.
+ * Hard-reset the SoC.  Both mechanisms below were VERIFIED on hardware by
+ * typing them at the U-Boot prompt; reset_cpu() simply reproduces them:
  *
- *  1) ZTE / Cortex-A9 TWD watchdog @0x800620. Register map (verified against
- *     the vendor kernel watchdog-zx279128s.c and the stock U-Boot log):
- *       +0x00 LOAD, +0x04 VALUE (down-counter), +0x08 CTRL
- *       (bit3 reset-on-expiry + bit0 enable = 9), +0x0c INTCLR,
- *       +0x10 STATUS, +0x14 LOCK (unlock: 0x12345678 then 0x87654321).
- *     The stock "watchdog reset 100000" command produced:
- *       00800620: fc23ac00 adcde7e7 00000009 00000000
- *     We reproduce the FULL vendor feed sequence (unlock -> disable ->
- *     clear int/status -> load -> enable) this time; the earlier version
- *     skipped disable/clear, which can leave reset-on-expiry latched off.
- *  2) Top CRM syscon-reboot: CRM+0x44 bit0 (the kernel's reboot method).
+ *  1) Top CRM software reset (primary, fires immediately):
+ *       mw.l 0x94000044 1
+ *     This is the same bit the kernel's syscon-reboot writes.  A plain
+ *     value write (no read-modify-write), so the normal case never
+ *     returns from reset_cpu().
  *
- * Diagnosis printed before hanging:
- *   CTRL / VALUE right after arming, then VALUE again after ~200 ms.  If
- *   VALUE does not decrease the watchdog clock/counter is not running; if
- *   it decreases but the board still does not reboot, the reset signal is
- *   not wired in this environment.
+ *  2) Cortex-A9 TWD watchdog @0x800620 (fallback if CRM is ever masked):
+ *       mw.l 0x800634 0x12345678   # unlock, disable watchdog mode
+ *       mw.l 0x800634 0x87654321   # enable watchdog mode
+ *       mw.l 0x800628 0            # stop counter
+ *       mw.l 0x80062c 1            # clear int status
+ *       mw.l 0x800630 1            # clear int
+ *       mw.l 0x800620 0x11e1a300   # LOAD (~600 ms @ 500 MHz)
+ *       mw.l 0x800624 0x11e1a300   # VALUE preload - counter starts now
+ *       mw.l 0x800628 9            # CTRL: enable + reset-on-expiry
+ *     Register map (matches the vendor kernel watchdog-zx279128s.c and
+ *     the stock U-Boot's own watchdog reset): +0x00 LOAD, +0x04 VALUE
+ *     (down-counter), +0x08 CTRL (bit3 reset-on-expiry + bit0 enable),
+ *     +0x0c INT STATUS, +0x10 INT CLEAR, +0x14 LOCK.
+ *
+ * If neither fires, a raw-UART trace (bypassing the console/stdio layer,
+ * which is torn down by do_reset() -> disable_interrupts()) says so.
  */
 /*
  * ---- Diagnostic UART output that bypasses the console/stdio layer --------
@@ -162,69 +166,40 @@ static void rst_puts(const char *s)
 		rst_putc(*s++);
 }
 
-static void rst_puthex(u32 v)
-{
-	static const char hex[] = "0123456789abcdef";
-	int i;
-
-	rst_putc('0');
-	rst_putc('x');
-	for (i = 28; i >= 0; i -= 4)
-		rst_putc(hex[(v >> i) & 0xf]);
-}
-
 void reset_cpu(void)
 {
 	void __iomem *wdt = (void __iomem *)ZX_WDT_BASE;
 	void __iomem *crm = (void __iomem *)ZX_TOP_CRM_BASE;
-	u32 ctrl, val0, val1;
 
-	/* Raw UART trace - visible even after disable_interrupts(). */
-	rst_puts("\n[RESET] entered reset_cpu (raw-UART diag)\n");
+	/* --- 1. Top CRM software reset: what the kernel's syscon-reboot
+	 *    writes.  VERIFIED on hardware: `mw.l 0x94000044 1` reboots
+	 *    immediately, so in the normal case we never return from the
+	 *    writel below.  No read-modify-write: the register takes the
+	 *    plain value the manual sequence writes. */
+	rst_puts("\n[RESET] CRM soft reset (0x94000044 <- 1)\n");
+	writel(1, crm + 0x44);
+	__asm__ volatile("dsb sy" : : : "memory");
+	__asm__ volatile("isb" : : : "memory");
 
-	/* --- 1. ZTE watchdog: full vendor sequence ------------------------ */
-	/* unlock */
+	/* --- 2. Fallback: Cortex-A9 TWD watchdog - the stock firmware's
+	 *    "watchdog reset 1000" sequence, VERIFIED on hardware:
+	 *    unlock (0x12345678) -> enable watchdog mode (0x87654321) ->
+	 *    stop -> clear int status -> clear int -> LOAD -> VALUE
+	 *    preload -> CTRL=9 (enable + reset-on-expiry). */
+	rst_puts("[RESET] CRM did not take; arming TWD watchdog\n");
 	writel(0x12345678, wdt + 0x14);
 	writel(0x87654321, wdt + 0x14);
-	/* disable + clear interrupt/status */
-	writel(0, wdt + 0x08);
-	writel(1, wdt + 0x0c);
-	writel(1, wdt + 0x10);
-	/* ~1 s timeout: 1000 ms * 300000 ticks/ms = 0x11e1a300 */
-	writel(300000000, wdt + 0x00);
-	/* reset-on-expiry + enable */
-	writel(9, wdt + 0x08);
-	__asm__ volatile("dsb" : : : "memory");
+	writel(0, wdt + 0x08);            /* stop */
+	writel(1, wdt + 0x0c);            /* clear int status */
+	writel(1, wdt + 0x10);            /* clear int */
+	writel(0x11e1a300, wdt + 0x00);   /* LOAD ~600 ms @ 500 MHz */
+	writel(0x11e1a300, wdt + 0x04);   /* VALUE preload (counter starts now) */
+	writel(9, wdt + 0x08);            /* enable + reset-on-expiry */
+	__asm__ volatile("dsb sy" : : : "memory");
+	__asm__ volatile("isb" : : : "memory");
 
-	rst_puts("[RESET] WDT armed: CTRL=");
-	ctrl = readl(wdt + 0x08);
-	rst_puthex(ctrl);
-	rst_puts(" VALUE=");
-	val0 = readl(wdt + 0x04);
-	rst_puthex(val0);
-	rst_putc('\n');
-
-	udelay(200000);                 /* 200 ms */
-	val1 = readl(wdt + 0x04);
-	rst_puts("[RESET] after 200ms: VALUE=");
-	rst_puthex(val1);
-	rst_puts(val1 != val0 ? " (counting)\n" : " (NOT counting)\n");
-
-	/* --- 2. Top CRM syscon-reboot (kernel method) --------------------- */
-	{
-		u32 v = readl(crm + 0x44);
-		v |= 1;
-		writel(v, crm + 0x44);
-		__asm__ volatile("dsb" : : : "memory");
-		rst_puts("[RESET] CRM+0x44=");
-		rst_puthex(v);
-		rst_putc('\n');
-	}
-
-	/* Let either mechanism take effect. */
-	udelay(500000);                 /* 500 ms */
-	rst_puts("[RESET] still alive 700ms after WDT+CRM - HW reset not firing\n");
-
+	udelay(500000);
+	rst_puts("[RESET] still alive 500ms after CRM+WDT - HW reset not firing\n");
 	while (1)
 		;
 }
