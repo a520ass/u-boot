@@ -263,6 +263,7 @@ struct zx_gmac_priv {
 	u8 mac_addr[6];
 	int phyaddr;
 	int active_port;	/* egress port that last had RX traffic */
+	bool phys_inited;	/* PHYs configured + ANEG kicked once */
 };
 
 /* ---- small helpers -------------------------------------------------- */
@@ -785,14 +786,24 @@ static int zx_gmac_start(struct udevice *dev)
 	zx_write(priv->mdio, ZX_MDIO_CFG, 0);
 
 	/* Configure + reset ALL four PHYs, kick off auto-negotiation on each.
-	 * The port->PHY map is port0=PHY10(wan), port1..3=PHY11..13(lan1..3). */
+	 * The port->PHY map is port0=PHY10(wan), port1..3=PHY11..13(lan1..3).
+	 * Only do this once: resetting the PHYs on every eth_init() drops the
+	 * link for ~2 s, which makes back-to-back commands (ping then
+	 * tftpboot) start with a dead link.  If a PHY still has link, leave
+	 * it alone and reuse the negotiated state. */
 	for (i = 0; i < ZX_NUM_PHY_PORTS; i++) {
 		int addr = zx_phy_addr[i];
+		int bmsr = zx_mdio_read(priv->mdio, addr, ZX_MII_BMSR);
+
+		if (priv->phys_inited &&
+		    bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS))
+			continue;
 
 		zx5201_config_init(priv->mdio, addr);
 		zx_mdio_write(priv->mdio, addr, ZX_MII_BMCR,
 			      ZX_BMCR_ANENABLE | ZX_BMCR_ANRESTART);
 	}
+	priv->phys_inited = true;
 
 	/* Wait for link on the ports (up to ~2 s), not just PHY10.  Keep
 	 * waiting while at least one port is still down so a slow link is
