@@ -88,6 +88,98 @@
 			clocks = <&nand_wclk>, <&nand_xclk>, <&nand_ecc_clk>;
 			clock-names = "nand", "nand_x", "ecc";
 			status = "okay";
+
+			/* Stock GM630 /proc/mtd layout, offsets and sizes verbatim
+			 * from the vendor kernel DTS.  U-Boot's add_mtd_partitions_of()
+			 * parses this "fixed-partitions" node so `mtd list` / `mtdparts`
+			 * show the same partitions Linux does. */
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0 {
+					label = "u-boot";
+					reg = <0x00000000 0x00200000>;
+					read-only;
+				};
+
+				partition@200000 {
+					label = "kernel0";
+					reg = <0x00200000 0x02000000>;
+				};
+
+				partition@2200000 {
+					label = "kernel1";
+					reg = <0x02200000 0x02000000>;
+				};
+
+				partition@4200000 {
+					label = "others";
+					reg = <0x04200000 0x00600000>;
+				};
+
+				partition@4800000 {
+					label = "parameter";
+					reg = <0x04800000 0x00400000>;
+					read-only;
+				};
+
+				partition@4c00000 {
+					label = "usercfg";
+					reg = <0x04c00000 0x00800000>;
+					read-only;
+				};
+
+				partition@5400000 {
+					label = "middleware";
+					reg = <0x05400000 0x00400000>;
+					read-only;
+				};
+
+				partition@5800000 {
+					label = "wlan-fs";
+					reg = <0x05800000 0x003e0000>;
+				};
+
+				partition@5be0000 {
+					label = "wlan-cal";
+					reg = <0x05be0000 0x00020000>;
+				};
+
+				partition@5c00000 {
+					label = "phoneapp";
+					reg = <0x05c00000 0x00200000>;
+					read-only;
+				};
+
+				partition@5e00000 {
+					label = "phoneapp1";
+					reg = <0x05e00000 0x00200000>;
+					read-only;
+				};
+
+				partition@6000000 {
+					label = "osgi";
+					reg = <0x06000000 0x01e00000>;
+				};
+
+				partition@7e00000 {
+					label = "osgi1";
+					reg = <0x07e00000 0x01e00000>;
+				};
+
+				partition@9c00000 {
+					label = "ubi_data";
+					reg = <0x09c00000 0x05a00000>;
+				};
+
+				partition@ff60000 {
+					label = "gn25l95";
+					reg = <0x0ff60000 0x000a0000>;
+					read-only;
+				};
+			};
 		};
 
 		/* USB 2.0 DWC2 — GM630 front-panel port (the boot-stick port). */

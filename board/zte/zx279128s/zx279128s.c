@@ -130,14 +130,57 @@ int print_cpuinfo(void)
  *   it decreases but the board still does not reboot, the reset signal is
  *   not wired in this environment.
  */
+/*
+ * ---- Diagnostic UART output that bypasses the console/stdio layer --------
+ *
+ * do_reset() calls disable_interrupts() before reset_cpu().  On this board
+ * the DM serial console stops emitting characters after that point, which is
+ * why none of the earlier printf() diagnostics ever appeared.  These helpers
+ * poke the ZTE UART registers directly (PL011-like, but DR=0x04 / FR=0x14 /
+ * TXFF=bit5) so the trace is guaranteed to reach the serial line even with
+ * interrupts off and stdio torn down.  The stock U-Boot has already brought
+ * the UART up, so no init is needed here.
+ */
+#define RESET_UART_BASE	0x94404000
+#define RESET_UART_DR	0x04
+#define RESET_UART_FR	0x14
+#define RESET_UART_TXFF	BIT(5)
+
+static void rst_putc(char c)
+{
+	void __iomem *uart = (void __iomem *)RESET_UART_BASE;
+	int guard = 100000;	/* avoid hanging forever if the UART is wedged */
+
+	while ((readl(uart + RESET_UART_FR) & RESET_UART_TXFF) && guard--)
+		;
+	writel((u32)c, uart + RESET_UART_DR);
+}
+
+static void rst_puts(const char *s)
+{
+	while (*s)
+		rst_putc(*s++);
+}
+
+static void rst_puthex(u32 v)
+{
+	static const char hex[] = "0123456789abcdef";
+	int i;
+
+	rst_putc('0');
+	rst_putc('x');
+	for (i = 28; i >= 0; i -= 4)
+		rst_putc(hex[(v >> i) & 0xf]);
+}
+
 void reset_cpu(void)
 {
 	void __iomem *wdt = (void __iomem *)ZX_WDT_BASE;
 	void __iomem *crm = (void __iomem *)ZX_TOP_CRM_BASE;
 	u32 ctrl, val0, val1;
 
-	printf("\nreset: arming WDT @0x%x + CRM syscon-reboot @0x%x\n",
-	       (unsigned int)ZX_WDT_BASE, (unsigned int)(ZX_TOP_CRM_BASE + 0x44));
+	/* Raw UART trace - visible even after disable_interrupts(). */
+	rst_puts("\n[RESET] entered reset_cpu (raw-UART diag)\n");
 
 	/* --- 1. ZTE watchdog: full vendor sequence ------------------------ */
 	/* unlock */
@@ -153,13 +196,19 @@ void reset_cpu(void)
 	writel(9, wdt + 0x08);
 	__asm__ volatile("dsb" : : : "memory");
 
+	rst_puts("[RESET] WDT armed: CTRL=");
 	ctrl = readl(wdt + 0x08);
+	rst_puthex(ctrl);
+	rst_puts(" VALUE=");
 	val0 = readl(wdt + 0x04);
+	rst_puthex(val0);
+	rst_putc('\n');
+
 	udelay(200000);                 /* 200 ms */
 	val1 = readl(wdt + 0x04);
-	printf("reset: WDT CTRL=0x%x VALUE=0x%x -> 0x%x (%s)\n",
-	       ctrl, val0, val1,
-	       (val1 != val0) ? "counting" : "NOT counting");
+	rst_puts("[RESET] after 200ms: VALUE=");
+	rst_puthex(val1);
+	rst_puts(val1 != val0 ? " (counting)\n" : " (NOT counting)\n");
 
 	/* --- 2. Top CRM syscon-reboot (kernel method) --------------------- */
 	{
@@ -167,12 +216,14 @@ void reset_cpu(void)
 		v |= 1;
 		writel(v, crm + 0x44);
 		__asm__ volatile("dsb" : : : "memory");
-		printf("reset: CRM+0x44=0x%x\n", v);
+		rst_puts("[RESET] CRM+0x44=");
+		rst_puthex(v);
+		rst_putc('\n');
 	}
 
 	/* Let either mechanism take effect. */
 	udelay(500000);                 /* 500 ms */
-	printf("reset: still alive after WDT+CRM - hardware reset not firing\n");
+	rst_puts("[RESET] still alive 700ms after WDT+CRM - HW reset not firing\n");
 
 	while (1)
 		;
