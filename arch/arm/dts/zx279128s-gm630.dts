@@ -200,5 +200,39 @@
 			dr_mode = "host";
 			status = "okay";
 		};
+
+		/* ZTE ZX279128S integrated 5-port gigabit Ethernet switch.
+		 * The stock loader has already enabled the GMAC clocks and PHY
+		 * power for TFTP; our driver re-initializes TM/BMU/DMA from a
+		 * fixed arena.  PHYs are ZX5201 on private MDIO @0x9a101000;
+		 * port0=wan (PHY 10), port1..3=lan1..3 (PHY 11..13). */
+		gmac: ethernet@92000000 {
+			compatible = "zte,zx279128s-gmac";
+			reg = <0x09200000 0x00400000>;
+			phy-mode = "internal";
+			phy-handle = <&phy10>;
+			status = "okay";
+		};
+
+		mdio: mdio@9a101000 {
+			compatible = "zte,zx279128s-mdio";
+			reg = <0x09a101000 0x18>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			phy10: ethernet-phy@a {
+				reg = <10>;
+			};
+			phy11: ethernet-phy@b {
+				reg = <11>;
+			};
+			phy12: ethernet-phy@c {
+				reg = <12>;
+			};
+			phy13: ethernet-phy@d {
+				reg = <13>;
+			};
+		};
 	};
 };
