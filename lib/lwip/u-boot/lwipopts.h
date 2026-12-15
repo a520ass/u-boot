@@ -64,8 +64,39 @@
 
 #define MEM_ALIGNMENT                   8
 
+#ifdef CONFIG_CMD_HTTPD
+#define MEMP_NUM_TCP_SEG                64
+#else
 #define MEMP_NUM_TCP_SEG                16
+#endif
 #define PBUF_POOL_SIZE                  8
+
+/*
+ * The browser recovery page needs the httpd application layer: POST support
+ * for uploads, custom files for the JSON status pages and the generated
+ * responses, and a TCP window big enough that a 90 MiB rootfs upload does not
+ * crawl.  fs_* collide with U-Boot's own filesystem API, so they are renamed.
+ */
+#if defined(CONFIG_CMD_HTTPD)
+#define LWIP_HTTPD_SUPPORT_POST         1
+#define LWIP_HTTPD_CUSTOM_FILES         1
+#define LWIP_HTTPD_DYNAMIC_HEADERS      1
+#define LWIP_HTTPD_DYNAMIC_FILE_READ    1
+#define HTTPD_LIMIT_SENDING_TO_2MSS      0
+#define HTTPD_MAX_WRITE_LEN(pcb)        32768
+#define HTTP_IS_DATA_VOLATILE(hs)       TCP_WRITE_FLAG_COPY
+#define fs_read                         lwip_http_fs_read
+#define LWIP_HTTPD_FILE_EXTENSION       1
+#define LWIP_HTTPD_KILL_OLD_ON_CONNECTIONS_EXCEEDED 1
+#define HTTPD_FSDATA_FILE               "fsdata_uboot.c"
+#define MEMP_NUM_TCP_PCB                8
+#define MEMP_NUM_TCP_PCB_LISTEN         2
+#define fs_open                         lwip_httpd_fs_open
+#define fs_close                        lwip_httpd_fs_close
+#define fs_bytes_left                   lwip_httpd_fs_bytes_left
+#define fs_open_custom                  lwip_httpd_fs_open_custom
+#define fs_close_custom                 lwip_httpd_fs_close_custom
+#endif
 
 #define LWIP_ARP                        1
 #define ARP_TABLE_SIZE                  4
