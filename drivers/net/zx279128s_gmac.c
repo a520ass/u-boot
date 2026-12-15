@@ -264,6 +264,7 @@ struct zx_gmac_priv {
 	int phyaddr;
 	int active_port;	/* egress port that last had RX traffic */
 	bool phys_inited;	/* PHYs configured + ANEG kicked once */
+	struct mii_dev *mii_bus;	/* MDIO bus exposed to the mii command */
 };
 
 /* ---- small helpers -------------------------------------------------- */
@@ -313,6 +314,27 @@ static int zx_mdio_read(void __iomem *mdio, int addr, int reg)
 static int zx_mdio_write(void __iomem *mdio, int addr, int reg, u16 val)
 {
 	return zx_mdio_xfer(mdio, ZX_MDIO_CMD_WR, addr, reg, val);
+}
+
+/*
+ * The block above speaks to the PHY through the GMAC's private MDIO engine.
+ * Register it as an mii bus too, so that "mii info/read/write" work instead
+ * of reporting "NULL device name!" (nothing else ever calls mdio_register()
+ * on this SoC).
+ */
+static int zx_mdio_bus_read(struct mii_dev *bus, int addr, int devad, int reg)
+{
+	struct zx_gmac_priv *priv = bus->priv;
+
+	return zx_mdio_read(priv->mdio, addr, reg);
+}
+
+static int zx_mdio_bus_write(struct mii_dev *bus, int addr, int devad, int reg,
+			     u16 val)
+{
+	struct zx_gmac_priv *priv = bus->priv;
+
+	return zx_mdio_write(priv->mdio, addr, reg, val);
 }
 
 /* ZX5201 PHY config_init: sequence from the vendor firmware / Linux driver.
@@ -1080,8 +1102,41 @@ static int zx_gmac_probe(struct udevice *dev)
 		printf("zx_gmac: hw_init failed (%d)\n", ret);
 		return ret;
 	}
+
+	if (!priv->mii_bus) {
+		struct mii_dev *bus = mdio_alloc();
+
+		if (!bus)
+			return -ENOMEM;
+
+		bus->read = zx_mdio_bus_read;
+		bus->write = zx_mdio_bus_write;
+		bus->priv = priv;
+		snprintf(bus->name, MDIO_NAME_LEN, "%s", dev->name);
+
+		ret = mdio_register(bus);
+		if (ret) {
+			mdio_free(bus);
+			return ret;
+		}
+		priv->mii_bus = bus;
+	}
+
 	printf("zx_gmac: GM630 GMAC @0x%x, MDIO @0x%x, arena @0x%x\n",
 	       (u32)priv->base, (u32)priv->mdio, priv->arena_dma);
+	return 0;
+}
+
+static int zx_gmac_remove(struct udevice *dev)
+{
+	struct zx_gmac_priv *priv = dev_get_priv(dev);
+
+	if (priv->mii_bus) {
+		mdio_unregister(priv->mii_bus);
+		mdio_free(priv->mii_bus);
+		priv->mii_bus = NULL;
+	}
+
 	return 0;
 }
 
@@ -1095,6 +1150,7 @@ U_BOOT_DRIVER(zx_gmac) = {
 	.id		= UCLASS_ETH,
 	.of_match	= zx_gmac_ids,
 	.probe		= zx_gmac_probe,
+	.remove		= zx_gmac_remove,
 	.ops		= &zx_gmac_ops,
 	.priv_auto	= sizeof(struct zx_gmac_priv),
 	.plat_auto	= sizeof(struct eth_pdata),
