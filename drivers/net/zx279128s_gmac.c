@@ -649,10 +649,9 @@ static int zx_bmu_alloc(struct zx_gmac_priv *priv)
 	u32 val;
 	int ret;
 
-	if (priv->bmu_free_slots) {
-		priv->bmu_free_slots--;
-		return 0; /* caller retries via free path; simplified */
-	}
+	/* Always request a fresh buffer from the BMU.  The free-slot counter
+	 * only throttles the BUF_FREE path below; picking a fixed BP here
+	 * (e.g. 0) would alias the buffer the hardware may be writing. */
 	val = zx_read(base, ZX_BMU_BUF_ALLOC);
 	zx_write(base, ZX_BMU_BUF_ALLOC, val | ZX_BMU_BUF_ALLOC_REQ);
 	ret = readl_poll_timeout(base + ZX_BMU_BUF_ALLOC, val,
@@ -743,6 +742,21 @@ static int zx_gmac_start(struct udevice *dev)
 		mdelay(10);
 	}
 
+	/* Egress port: the switch does NOT forward between ports; every
+	 * TX descriptor is directed at one port's TM queue.  Sending
+	 * towards a dead port means the frames vanish, so start with the
+	 * first port that actually has link; recv() keeps tracking the
+	 * last port that produced traffic. */
+	for (i = 0; i < ZX_NUM_PHY_PORTS; i++) {
+		int bmsr = zx_mdio_read(priv->mdio, zx_phy_addr[i],
+					ZX_MII_BMSR);
+
+		if (bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS)) {
+			priv->active_port = zx_phy_port[i];
+			break;
+		}
+	}
+
 	/* Per-port link report + enable every MAC port. */
 	for (i = 0; i < ZX_NUM_PHY_PORTS; i++) {
 		void __iomem *pb = base + ZX_MAC_PORT(zx_phy_port[i]);
@@ -765,6 +779,8 @@ static int zx_gmac_start(struct udevice *dev)
 
 	if (!any_link)
 		printf("zx_gmac: warning - no port has link\n");
+	else
+		printf("zx_gmac: egress via port%d\n", priv->active_port);
 
 	zx_write(base, ZX_TM_INT_MASK, ~ZX_TM_INT_RX);
 	zx_dma_enable(priv, true);
@@ -792,8 +808,12 @@ static int zx_gmac_send(struct udevice *dev, void *packet, int length)
 
 	buf_ptr = priv->buf_pool + bp * ZX_BUF_SIZE + 16;
 	memcpy(buf_ptr, packet, length);
-	flush_dcache_range((unsigned long)buf_ptr,
-			   ALIGN((unsigned long)buf_ptr + length, ARCH_DMA_MINALIGN));
+	/* Buffers carry a 16-byte TM header, so round both ends to the
+	 * cache line instead of passing misaligned bounds (noisy, and
+	 * wrong once caches are on). */
+	flush_dcache_range(ALIGN_DOWN((unsigned long)buf_ptr, ARCH_DMA_MINALIGN),
+			   ALIGN((unsigned long)buf_ptr + length,
+				 ARCH_DMA_MINALIGN));
 
 	tx_idx = priv->tx_cur % ZX_NUM_TX_DESC;
 	desc = priv->tx_ring + tx_idx * ZX_DESC_SIZE;
@@ -815,8 +835,9 @@ static int zx_gmac_send(struct udevice *dev, void *packet, int length)
 	desc[8] = bp >> 7;
 
 	desc_dma = priv->tx_ring_dma + tx_idx * ZX_DESC_SIZE;
-	flush_dcache_range((unsigned long)desc,
-			   ALIGN((unsigned long)desc + ZX_DESC_SIZE, ARCH_DMA_MINALIGN));
+	flush_dcache_range(ALIGN_DOWN((unsigned long)desc, ARCH_DMA_MINALIGN),
+			   ALIGN((unsigned long)desc + ZX_DESC_SIZE,
+				 ARCH_DMA_MINALIGN));
 	(void)desc_dma;
 
 	zx_write(base, ZX_DMA_TX_START, 1);
@@ -841,7 +862,7 @@ static int zx_gmac_recv(struct udevice *dev, int flags, uchar **packetp)
 
 	idx = priv->rx_cur % ZX_NUM_RX_DESC;
 	desc = priv->rx_ring + idx * ZX_DESC_SIZE;
-	invalidate_dcache_range((unsigned long)desc,
+	invalidate_dcache_range(ALIGN_DOWN((unsigned long)desc, ARCH_DMA_MINALIGN),
 				ALIGN((unsigned long)desc + ZX_DESC_SIZE,
 				      ARCH_DMA_MINALIGN));
 
@@ -859,7 +880,8 @@ static int zx_gmac_recv(struct udevice *dev, int flags, uchar **packetp)
 
 	{
 		u8 *src = priv->buf_pool + bp * ZX_BUF_SIZE + 16;
-		invalidate_dcache_range((unsigned long)src,
+		invalidate_dcache_range(ALIGN_DOWN((unsigned long)src,
+						   ARCH_DMA_MINALIGN),
 					ALIGN((unsigned long)src + len,
 					      ARCH_DMA_MINALIGN));
 		memcpy(rxbuf, src, len);
@@ -874,7 +896,7 @@ static int zx_gmac_recv(struct udevice *dev, int flags, uchar **packetp)
 
 	rel[desc[6] & 1]++;
 	memset(desc, 0, ZX_DESC_SIZE);
-	flush_dcache_range((unsigned long)desc,
+	flush_dcache_range(ALIGN_DOWN((unsigned long)desc, ARCH_DMA_MINALIGN),
 			   ALIGN((unsigned long)desc + ZX_DESC_SIZE,
 				 ARCH_DMA_MINALIGN));
 	priv->rx_cur++;
