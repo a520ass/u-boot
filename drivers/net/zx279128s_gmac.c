@@ -18,6 +18,7 @@
 
 #include <cpu_func.h>
 #include <dm.h>
+#include <env.h>
 #include <log.h>
 #include <malloc.h>
 #include <miiphy.h>
@@ -702,6 +703,17 @@ static int zx_gmac_start(struct udevice *dev)
 	struct zx_gmac_priv *priv = dev_get_priv(dev);
 	void __iomem *base = priv->base;
 	int val, i, any_link = 0;
+
+	/* A failed dhcp/bootp clears the runtime net_ip (BOOTP starts from
+	 * 0.0.0.0) and nothing re-runs the env callback afterwards, so a
+	 * subsequent ping fails with "`ipaddr' not set" even though the
+	 * variable is right there in printenv.  Re-sync from the env. */
+	if (net_ip.s_addr == 0) {
+		const char *v = env_get("ipaddr");
+
+		if (v)
+			net_ip = string_to_ip(v);
+	}
 
 	/* Init private MDIO controller */
 	val = zx_read(priv->mdio, ZX_MDIO_CMD);
