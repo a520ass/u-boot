@@ -81,7 +81,7 @@
 		};
 
 		nand: nand@d00000 {
-			compatible = "altr,socfpga-denali-nand";
+			compatible = "zxic,zx-denali-nand";
 			reg = <0x00d00000 0x00080000>,	/* denali_reg */
 			      <0x00d80000 0x00001000>;	/* nand_data */
 			reg-names = "denali_reg", "nand_data";

@@ -1085,6 +1085,37 @@ static void denali_hw_init(struct denali_nand_info *denali)
 		denali->oob_skip_bytes = ioread32(denali->reg +
 						  SPARE_AREA_SKIP_BYTES);
 
+	/* Snapshot the ECC geometry left by the previous bootloader BEFORE
+	 * reprogramming anything: flash contents were written with it and
+	 * denali_ecc_setup() must adopt the same geometry to read them.
+	 * Only trust it when it looks like a deliberate firmware setup
+	 * (ECC on, erase threshold 1, 512B step, 4/8-bit BCH, sane areas),
+	 * mirroring the vendor kernel's ZTE auto-ECC logic. */
+	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
+		u32 ecc_en = ioread32(denali->reg + ECC_ENABLE);
+		u32 ecc_corr = ioread32(denali->reg + ECC_CORRECTION);
+		u32 step = ioread32(denali->reg + CFG_DATA_BLOCK_SIZE);
+		u32 main_sz = FIELD_GET(DEVICE_MAIN_AREA_SIZE__VALUE,
+					ioread32(denali->reg +
+						 DEVICE_MAIN_AREA_SIZE));
+		u32 spare_sz = FIELD_GET(DEVICE_SPARE_AREA_SIZE__VALUE,
+					 ioread32(denali->reg +
+						  DEVICE_SPARE_AREA_SIZE));
+		u32 strength = FIELD_GET(ECC_CORRECTION__VALUE, ecc_corr);
+
+		if ((ecc_en & ECC_ENABLE__FLAG) &&
+		    FIELD_GET(ECC_CORRECTION__ERASE_THRESHOLD,
+			      ecc_corr) == 1 &&
+		    step == 512 && (strength == 4 || strength == 8) &&
+		    main_sz >= 512 && is_power_of_2(main_sz) &&
+		    spare_sz >= 32 && spare_sz <= 1024) {
+			denali->boot_ecc_step = step;
+			denali->boot_ecc_strength = strength;
+			denali->boot_main_size = main_sz;
+			denali->boot_spare_size = spare_sz;
+		}
+	}
+
 	denali_detect_max_banks(denali);
 	iowrite32(0x0F, denali->reg + RB_PIN_ENABLED);
 	iowrite32(CHIP_EN_DONT_CARE__FLAG, denali->reg + CHIP_ENABLE_DONT_CARE);
@@ -1105,6 +1136,26 @@ static int denali_ecc_setup(struct mtd_info *mtd, struct nand_chip *chip,
 {
 	int oobavail = mtd->oobsize - denali->oob_skip_bytes;
 	int ret;
+
+	/*
+	 * ZTE: flash was written by the bootloader with the geometry it had
+	 * programmed.  Adopt it unless DT overrides, so pages written by the
+	 * stock firmware read back correctly (mirrors vendor kernel logic).
+	 */
+	if ((denali->caps & DENALI_CAP_ZTE_AUTO_ECC) &&
+	    denali->boot_ecc_strength &&
+	    denali->boot_main_size == mtd->writesize) {
+		chip->ecc.size = denali->boot_ecc_step;
+		chip->ecc.strength = denali->boot_ecc_strength;
+		if (denali->boot_spare_size != mtd->oobsize)
+			dev_warn(denali->dev,
+				 "bootloader spare area %u != detected OOB %d - flash layout may mismatch\n",
+				 denali->boot_spare_size, mtd->oobsize);
+		dev_info(denali->dev,
+			 "auto-selected %u-bit/%uB ECC from bootloader geometry\n",
+			 denali->boot_ecc_strength, denali->boot_ecc_step);
+		return nand_check_ecc_caps(chip, denali->ecc_caps, oobavail);
+	}
 
 	/*
 	 * If .size and .strength are already set (usually by DT),
@@ -1270,7 +1321,8 @@ int denali_init(struct denali_nand_info *denali)
 	if (ret)
 		return ret;
 
-	if (ioread32(denali->reg + FEATURES) & FEATURES__DMA)
+	if ((ioread32(denali->reg + FEATURES) & FEATURES__DMA) &&
+	    !(denali->caps & DENALI_CAP_NO_DMA))
 		denali->dma_avail = 1;
 
 	if (denali->dma_avail) {
