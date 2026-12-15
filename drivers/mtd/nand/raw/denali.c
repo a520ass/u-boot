@@ -8,6 +8,7 @@
 #include <dm.h>
 #include <malloc.h>
 #include <nand.h>
+#include <stdio.h>
 #include <asm/cache.h>
 #include <asm/dma-mapping.h>
 #include <dm/device_compat.h>
@@ -1088,9 +1089,13 @@ static void denali_hw_init(struct denali_nand_info *denali)
 	/* Snapshot the ECC geometry left by the previous bootloader BEFORE
 	 * reprogramming anything: flash contents were written with it and
 	 * denali_ecc_setup() must adopt the same geometry to read them.
-	 * Only trust it when it looks like a deliberate firmware setup
-	 * (ECC on, erase threshold 1, 512B step, 4/8-bit BCH, sane areas),
-	 * mirroring the vendor kernel's ZTE auto-ECC logic. */
+	 * Mirrors the vendor kernel's ZTE auto-ECC logic.
+	 *
+	 * GM630 notes (measured on hardware): the old Denali IP here has no
+	 * CFG_DATA_BLOCK_SIZE register (reads back 0 - 512B step is hardwired),
+	 * and the bootloader leaves ECC_CORRECTION.ERASE_THRESHOLD at 0 and
+	 * may leave ECC_ENABLE clear, so neither is a validity requirement.
+	 * The raw values are always printed so a failed adoption is visible. */
 	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
 		u32 ecc_en = ioread32(denali->reg + ECC_ENABLE);
 		u32 ecc_corr = ioread32(denali->reg + ECC_CORRECTION);
@@ -1103,10 +1108,17 @@ static void denali_hw_init(struct denali_nand_info *denali)
 						  DEVICE_SPARE_AREA_SIZE));
 		u32 strength = FIELD_GET(ECC_CORRECTION__VALUE, ecc_corr);
 
-		if ((ecc_en & ECC_ENABLE__FLAG) &&
-		    FIELD_GET(ECC_CORRECTION__ERASE_THRESHOLD,
-			      ecc_corr) == 1 &&
-		    step == 512 && (strength == 4 || strength == 8) &&
+		printf("Denali: bootloader ECC snapshot: ecc_en=%u strength=%u threshold=%u step=%u main=%u spare=%u\n",
+		       !!(ecc_en & ECC_ENABLE__FLAG), strength,
+		       FIELD_GET(ECC_CORRECTION__ERASE_THRESHOLD, ecc_corr),
+		       step, main_sz, spare_sz);
+
+		/* Trust CFG_DATA_BLOCK_SIZE only if it holds a sane value;
+		 * old IP (reads 0, no such register) is 512B-step only. */
+		if (step < 256 || !is_power_of_2(step))
+			step = 512;
+
+		if ((strength == 4 || strength == 8) &&
 		    main_sz >= 512 && is_power_of_2(main_sz) &&
 		    spare_sz >= 32 && spare_sz <= 1024) {
 			denali->boot_ecc_step = step;
@@ -1148,12 +1160,10 @@ static int denali_ecc_setup(struct mtd_info *mtd, struct nand_chip *chip,
 		chip->ecc.size = denali->boot_ecc_step;
 		chip->ecc.strength = denali->boot_ecc_strength;
 		if (denali->boot_spare_size != mtd->oobsize)
-			dev_warn(denali->dev,
-				 "bootloader spare area %u != detected OOB %d - flash layout may mismatch\n",
-				 denali->boot_spare_size, mtd->oobsize);
-		dev_info(denali->dev,
-			 "auto-selected %u-bit/%uB ECC from bootloader geometry\n",
-			 denali->boot_ecc_strength, denali->boot_ecc_step);
+			printf("Denali: WARNING bootloader spare area %u != detected OOB %d - flash layout may mismatch\n",
+			       denali->boot_spare_size, mtd->oobsize);
+		printf("Denali: auto-selected %u-bit/%uB ECC from bootloader geometry\n",
+		       denali->boot_ecc_strength, denali->boot_ecc_step);
 		return nand_check_ecc_caps(chip, denali->ecc_caps, oobavail);
 	}
 
