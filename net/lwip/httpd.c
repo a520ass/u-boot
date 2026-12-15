@@ -141,6 +141,42 @@ static struct netif *http_netif;
 static ulong network_polled;
 static const char *phase = "idle";
 
+/*
+ * The recovery server owns ipaddr/netmask while it runs, because the lwIP
+ * netif is brought up from the environment.  Keep the values that were in
+ * place beforehand so tftpboot and friends still work after Ctrl-C: the
+ * server address and the TFTP server address usually live on different
+ * subnets, and leaving the recovery address behind silently breaks them.
+ */
+static char saved_ipaddr[64];
+static char saved_netmask[64];
+static bool saved_net;
+
+static void httpd_save_net_env(void)
+{
+	const char *value;
+
+	if (saved_net)
+		return;
+
+	value = env_get("ipaddr");
+	snprintf(saved_ipaddr, sizeof(saved_ipaddr), "%s", value ? value : "");
+	value = env_get("netmask");
+	snprintf(saved_netmask, sizeof(saved_netmask), "%s", value ? value : "");
+	saved_net = true;
+}
+
+static void httpd_restore_net_env(void)
+{
+	if (!saved_net)
+		return;
+
+	/* env_set() with an empty value deletes the variable again. */
+	env_set("ipaddr", saved_ipaddr);
+	env_set("netmask", saved_netmask);
+	saved_net = false;
+}
+
 struct http_file {
 	bool download;
 	bool reply;
@@ -1801,9 +1837,12 @@ int uboot_httpd_start(bool with_dhcp)
 	const char *recovery_mask;
 	const char *ipaddr;
 	int ret;
+	int dhcp_ret = -ENOSYS;
 
 	if (httpd_running)
 		return 0;
+
+	httpd_save_net_env();
 
 	recovery_addr = env_get("httpd_ipaddr");
 	if (!recovery_addr || !*recovery_addr)
@@ -1816,17 +1855,22 @@ int uboot_httpd_start(bool with_dhcp)
 	env_set("netmask", recovery_mask);
 
 	ret = webconsole_register();
-	if (ret)
+	if (ret) {
+		httpd_restore_net_env();
 		return ret;
+	}
 
 	ret = net_lwip_eth_start();
-	if (ret)
+	if (ret) {
+		httpd_restore_net_env();
 		return ret;
+	}
 
 	udev = eth_get_dev();
 	netif = net_lwip_new_netif(udev);
 	if (!netif) {
 		net_lwip_eth_stop();
+		httpd_restore_net_env();
 		return -ENODEV;
 	}
 
@@ -1854,14 +1898,20 @@ int uboot_httpd_start(bool with_dhcp)
 	httpd_init();
 
 	if (with_dhcp) {
-		ret = uboot_httpd_dhcp_start(netif);
-		if (ret)
-			printf("DHCP server start failed: %d\n", ret);
+		dhcp_ret = uboot_httpd_dhcp_start(netif);
+		if (dhcp_ret)
+			printf("DHCP server start failed: %d\n", dhcp_ret);
 	}
 
 	ipaddr = env_get("ipaddr");
-	printf("HTTP management: http://%s/  (%s)\n",
-	       ipaddr, with_dhcp ? "DHCP enabled" : "static address");
+	if (!with_dhcp)
+		printf("HTTP management: http://%s/  (static address)\n", ipaddr);
+	else if (!dhcp_ret)
+		printf("HTTP management: http://%s/  (DHCP server active)\n",
+		       ipaddr);
+	else
+		printf("HTTP management: http://%s/  (static address, no DHCP: %d)\n",
+		       ipaddr, dhcp_ret);
 	puts("Press Ctrl-C to return to the serial console.\n");
 	clear_ctrlc();
 
@@ -1883,6 +1933,7 @@ int uboot_httpd_start(bool with_dhcp)
 	httpd_stop();
 	net_lwip_remove_netif(netif);
 	net_lwip_eth_stop();
+	httpd_restore_net_env();
 	httpd_running = false;
 	led_activity_on();
 	clear_ctrlc();
