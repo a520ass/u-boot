@@ -213,6 +213,11 @@
 			 * (0x09200000) silently probes a nonexistent block and
 			 * data-aborts at base + 0x200000. */
 			reg = <0x92000000 0x00400000>;
+			/* Fixed locally-administered MAC (02-... is reserved for
+			 * local use, no OUI conflict).  "setenv ethaddr" wins if
+			 * the user wants the real address from the parameter
+			 * partition; the stock firmware's MAC is untouched. */
+			local-mac-address = [ 02 11 22 33 44 55 ];
 			phy-mode = "internal";
 			phy-handle = <&phy10>;
 			status = "okay";
