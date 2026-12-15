@@ -28,4 +28,16 @@
 /* Top CRM: USB clock gates / reset deassert (see board.c usb_crm_force_on) */
 #define ZX_TOP_CRM_BASE		0x94000000
 
+/*
+ * Default network settings.  The environment is nowhere (nothing persists
+ * across resets), so bake the lab defaults in: every boot starts ready for
+ * "tftpboot"/"dhcp" against 192.168.1.3.  "setenv" at runtime still
+ * overrides these; a successful "dhcp" rewrites ipaddr/serverip/gatewayip.
+ */
+#define CFG_EXTRA_ENV_SETTINGS \
+	"ipaddr=192.168.1.63\0" \
+	"serverip=192.168.1.3\0" \
+	"netmask=255.255.255.0\0" \
+	"gatewayip=192.168.1.1\0"
+
 #endif /* __ZX279128S_CONFIG_H */
