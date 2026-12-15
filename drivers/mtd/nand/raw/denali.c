@@ -1150,21 +1150,23 @@ static int denali_ecc_setup(struct mtd_info *mtd, struct nand_chip *chip,
 	int ret;
 
 	/*
-	 * ZTE: flash was written by the bootloader with the geometry it had
-	 * programmed.  Adopt it unless DT overrides, so pages written by the
-	 * stock firmware read back correctly (mirrors vendor kernel logic).
+	 * ZTE: flash was written by the OEM bootloader with a fixed geometry.
+	 * GM630 measured (OEM kernel dmesg: "chosen ECC settings: step=512,
+	 * strength=4, bytes=8", page 2048+64, and everything reads fine with
+	 * it) -> default to 512B/4-bit unless DT overrides.  The bootloader
+	 * register snapshot printed by denali_hw_init() is diagnostics only;
+	 * the ECC_CORRECTION register reads back inconsistently on this IP,
+	 * so it is not trusted for geometry selection.
 	 */
-	if ((denali->caps & DENALI_CAP_ZTE_AUTO_ECC) &&
-	    denali->boot_ecc_strength &&
-	    denali->boot_main_size == mtd->writesize) {
-		chip->ecc.size = denali->boot_ecc_step;
-		chip->ecc.strength = denali->boot_ecc_strength;
-		if (denali->boot_spare_size != mtd->oobsize)
-			printf("Denali: WARNING bootloader spare area %u != detected OOB %d - flash layout may mismatch\n",
-			       denali->boot_spare_size, mtd->oobsize);
-		printf("Denali: auto-selected %u-bit/%uB ECC from bootloader geometry\n",
-		       denali->boot_ecc_strength, denali->boot_ecc_step);
-		return nand_check_ecc_caps(chip, denali->ecc_caps, oobavail);
+	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
+		if (!chip->ecc.size && !chip->ecc.strength) {
+			chip->ecc.size = 512;
+			chip->ecc.strength = 4;
+			printf("Denali: using OEM 4-bit/512B ECC geometry (measured on GM630)\n");
+		}
+		if (chip->ecc.size && chip->ecc.strength)
+			return nand_check_ecc_caps(chip, denali->ecc_caps,
+						   oobavail);
 	}
 
 	/*
