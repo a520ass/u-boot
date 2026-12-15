@@ -94,6 +94,17 @@
 #include <onenand_uboot.h>
 #endif
 
+/*
+ * Runtime MTD partition selection (env "jffs2part").  Only possible when the
+ * board has the MTD command / driver model, because that is what registers
+ * the device-tree partitions in the MTD layer.
+ */
+#if !defined(CONFIG_CMD_MTDPARTS) && IS_ENABLED(CONFIG_CMD_MTD) && \
+	CONFIG_IS_ENABLED(DM)
+#define JFFS2_PART_SELECT
+#include <mtd.h>
+#endif
+
 /* enable/disable debugging messages */
 #define	DEBUG_JFFS
 #undef	DEBUG_JFFS
@@ -445,6 +456,72 @@ static struct part_info* jffs2_part_info(struct mtd_device *dev, unsigned int pa
 	return NULL;
 }
 
+/**
+ * Select the MTD partition the JFFS2 commands operate on.
+ *
+ * Without CONFIG_CMD_MTDPARTS the target used to be fixed at compile time by
+ * CONFIG_JFFS2_PART_OFFSET / CONFIG_JFFS2_PART_SIZE.  The environment
+ * variable "jffs2part" now overrides it with the label of any partition the
+ * MTD layer knows about (the device-tree "fixed-partitions" children, i.e.
+ * the same names "mtd list" prints):
+ *
+ *     setenv jffs2part wlan-fs
+ *     fsls /
+ *
+ * Unset/empty keeps the compiled-in default, so existing setups are
+ * unaffected.
+ *
+ * @param part	partition description to fill in
+ * Return: 0 on success (or nothing selected), negative on a bad label
+ */
+static int jffs2_part_select(struct part_info *part)
+{
+#ifdef JFFS2_PART_SELECT
+	const char *name = env_get("jffs2part");
+	struct mtd_info *mtd, *parent;
+	static bool probed;
+	u64 offset;
+
+	if (!name || !*name) {
+		part->offset = CONFIG_JFFS2_PART_OFFSET;
+		part->size = CONFIG_JFFS2_PART_SIZE;
+		return 0;
+	}
+
+	/* Device-tree partitions are only created once the MTD layer probes
+	 * them (normally done by the "mtd" command on demand). */
+	if (!probed) {
+		mtd_probe_devices();
+		probed = true;
+	}
+
+	mtd = get_mtd_device_nm(name);
+	if (IS_ERR(mtd)) {
+		printf("JFFS2: no MTD partition named '%s' (see \"mtd list\")\n",
+		       name);
+		return -ENODEV;
+	}
+
+	/* Partitions may be nested; the sum of the parents' offsets is the
+	 * absolute offset inside the flash device. */
+	offset = mtd->offset;
+	for (parent = mtd->parent; parent; parent = parent->parent)
+		offset += parent->offset;
+
+	part->offset = (u32)offset;
+	part->size = (u32)mtd->size;
+	printf("JFFS2: using MTD partition '%s' (offset 0x%llx, size 0x%llx)\n",
+	       mtd->name, (unsigned long long)offset,
+	       (unsigned long long)mtd->size);
+
+	put_mtd_device(mtd);
+	return 0;
+#else
+	(void)part;
+	return 0;
+#endif
+}
+
 /***************************************************/
 /* U-Boot commands				   */
 /***************************************************/
@@ -487,6 +564,8 @@ int do_jffs2_fsload(struct cmd_tbl *cmdtp, int flag, int argc,
 		return 1;
 
 	if ((part = jffs2_part_info(current_mtd_dev, current_mtd_partnum))){
+		if (jffs2_part_select(part))
+			return 1;
 
 		/* check partition type for cramfs */
 		fsname = (cramfs_check(part) ? "CRAMFS" : "JFFS2");
@@ -536,6 +615,8 @@ int do_jffs2_ls(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 		return 1;
 
 	if ((part = jffs2_part_info(current_mtd_dev, current_mtd_partnum))){
+		if (jffs2_part_select(part))
+			return 1;
 
 		/* check partition type for cramfs */
 		if (cramfs_check(part)) {
@@ -572,6 +653,8 @@ int do_jffs2_fsinfo(struct cmd_tbl *cmdtp, int flag, int argc,
 		return 1;
 
 	if ((part = jffs2_part_info(current_mtd_dev, current_mtd_partnum))){
+		if (jffs2_part_select(part))
+			return 1;
 
 		/* check partition type for cramfs */
 		fsname = (cramfs_check(part) ? "CRAMFS" : "JFFS2");
