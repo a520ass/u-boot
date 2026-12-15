@@ -40,6 +40,7 @@
 	"ipaddr=192.168.1.63\0" \
 	"serverip=192.168.1.3\0" \
 	"netmask=255.255.255.0\0" \
-	"gatewayip=192.168.1.1\0"
+	"gatewayip=192.168.1.1\0" \
+	"bootkernel=bootm ${loadaddr} - ${fdtcontroladdr}\0"
 
 #endif /* __ZX279128S_CONFIG_H */
