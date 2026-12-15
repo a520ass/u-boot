@@ -28,7 +28,7 @@ NAND_ECC_CAPS_SINGLE(denali_zte_ecc_caps, denali_calc_ecc_bytes,
 		     512, 4, 8);
 static const struct denali_dt_data denali_zte_data = {
 	.caps = DENALI_CAP_HW_ECC_FIXUP | DENALI_CAP_NO_DMA |
-		DENALI_CAP_ZTE_AUTO_ECC,
+		DENALI_CAP_ZTE_AUTO_ECC | DENALI_CAP_BBT_NO_FLASH,
 	.oob_skip_bytes = 2,
 	.ecc_caps = &denali_zte_ecc_caps,
 };

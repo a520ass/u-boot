@@ -1110,7 +1110,8 @@ static void denali_hw_init(struct denali_nand_info *denali)
 
 		printf("Denali: bootloader ECC snapshot: ecc_en=%u strength=%u threshold=%u step=%u main=%u spare=%u\n",
 		       !!(ecc_en & ECC_ENABLE__FLAG), strength,
-		       FIELD_GET(ECC_CORRECTION__ERASE_THRESHOLD, ecc_corr),
+		       (unsigned int)FIELD_GET(ECC_CORRECTION__ERASE_THRESHOLD,
+					       ecc_corr),
 		       step, main_sz, spare_sz);
 
 		/* Trust CFG_DATA_BLOCK_SIZE only if it holds a sane value;
@@ -1411,12 +1412,17 @@ int denali_init(struct denali_nand_info *denali)
 
 	chip->options |= NAND_USE_BOUNCE_BUFFER;
 	/*
-	 * Keep the bad block table in RAM only, like the ZTE kernel DTS does
-	 * with "bbt-use-ram".  The in-flash BBT written by the OEM bootloader
-	 * uses a different layout (NO_OOB, main area of the last blocks), and
-	 * any write command issued from U-Boot would overwrite it.  Scanning
-	 * the factory bad block markers at probe time is what Linux does too.
+	 * ZTE only: keep the bad block table in RAM, like the vendor kernel
+	 * DTS does with "bbt-use-ram".  The in-flash BBT written by the OEM
+	 * bootloader uses a different layout (NO_OOB, main area of the last
+	 * blocks), and any write issued from U-Boot would overwrite it;
+	 * scanning the factory markers at probe time is what Linux does too.
+	 * Every other Denali platform keeps the upstream in-flash BBT.
 	 */
+	if (!(denali->caps & DENALI_CAP_BBT_NO_FLASH)) {
+		chip->bbt_options |= NAND_BBT_USE_FLASH;
+		chip->bbt_options |= NAND_BBT_NO_OOB;
+	}
 	denali->nand.ecc.mode = NAND_ECC_HW_SYNDROME;
 
 	/* no subpage writes on denali */
@@ -1428,10 +1434,22 @@ int denali_init(struct denali_nand_info *denali)
 		return ret;
 	}
 
-	/* printf(), not dev_info(): CONFIG_LOGLEVEL=4 filters info level out. */
-	printf("Denali: chosen ECC settings: step=%d strength=%d bytes=%d total=%d\n",
-	       chip->ecc.size, chip->ecc.strength, chip->ecc.bytes,
-	       chip->ecc.size ? chip->ecc.bytes * (mtd->writesize / chip->ecc.size) : 0);
+	/*
+	 * printf(), not dev_dbg()/dev_info(): CONFIG_LOGLEVEL=4 filters the
+	 * info level out, and on this IP a silently maximized 8-bit setup is
+	 * indistinguishable from a correct 4-bit one without the numbers.
+	 * Other platforms keep the upstream dev_dbg() line.
+	 */
+	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
+		printf("Denali: chosen ECC settings: step=%d strength=%d bytes=%d total=%d\n",
+		       chip->ecc.size, chip->ecc.strength, chip->ecc.bytes,
+		       chip->ecc.size ? chip->ecc.bytes *
+			(mtd->writesize / chip->ecc.size) : 0);
+	} else {
+		dev_dbg(denali->dev,
+			"chosen ECC settings: step=%d, strength=%d, bytes=%d\n",
+			chip->ecc.size, chip->ecc.strength, chip->ecc.bytes);
+	}
 
 	iowrite32(FIELD_PREP(ECC_CORRECTION__ERASE_THRESHOLD, 1) |
 		  FIELD_PREP(ECC_CORRECTION__VALUE, chip->ecc.strength),
@@ -1451,17 +1469,18 @@ int denali_init(struct denali_nand_info *denali)
 	iowrite32(mtd->writesize / chip->ecc.size,
 		  denali->reg + CFG_NUM_DATA_BLOCKS);
 
-	/* Read back what actually landed in the controller: this is the only
-	 * way to tell a correct 4-bit setup from a silently maximized 8-bit
-	 * one, because both fit in the 64-byte spare area. */
-	printf("Denali: regs page=%u oob=%u skip=%u corr=0x%08x ecc_en=0x%08x blocks=%u/%u/%u\n",
-	       mtd->writesize, mtd->oobsize,
-	       ioread32(denali->reg + SPARE_AREA_SKIP_BYTES),
-	       ioread32(denali->reg + ECC_CORRECTION),
-	       ioread32(denali->reg + ECC_ENABLE),
-	       ioread32(denali->reg + CFG_DATA_BLOCK_SIZE),
-	       ioread32(denali->reg + CFG_LAST_DATA_BLOCK_SIZE),
-	       ioread32(denali->reg + CFG_NUM_DATA_BLOCKS));
+	/* ZTE only: read back what actually landed in the controller, because
+	 * on this IP both a correct 4-bit and a silently maximized 8-bit setup
+	 * fit in the 64-byte spare area and are otherwise indistinguishable. */
+	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC)
+		printf("Denali: regs page=%u oob=%u skip=%u corr=0x%08x ecc_en=0x%08x blocks=%u/%u/%u\n",
+		       mtd->writesize, mtd->oobsize,
+		       ioread32(denali->reg + SPARE_AREA_SKIP_BYTES),
+		       ioread32(denali->reg + ECC_CORRECTION),
+		       ioread32(denali->reg + ECC_ENABLE),
+		       ioread32(denali->reg + CFG_DATA_BLOCK_SIZE),
+		       ioread32(denali->reg + CFG_LAST_DATA_BLOCK_SIZE),
+		       ioread32(denali->reg + CFG_NUM_DATA_BLOCKS));
 
 	mtd_set_ooblayout(mtd, &denali_ooblayout_ops);
 
