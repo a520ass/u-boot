@@ -65,6 +65,25 @@ struct nand_flash_dev nand_flash_ids[] = {
 		{ .id = {0xad, 0xde, 0x14, 0xa7, 0x42, 0x4a} },
 		  SZ_16K, SZ_8K, SZ_4M, NAND_NEED_SCRAMBLING, 6, 1664,
 		  NAND_ECC_INFO(56, SZ_1K), 1 },
+	/*
+	 * Fidelix 2 Gbit SLC, used on the ZTE GM630 (ZX279128S).
+	 *
+	 * The part reports id 0xf8 0xda 0x90 ..: manufacturer 0xf8 is
+	 * Fidelix's own code, while the remaining bytes follow the Hynix
+	 * legacy layout the FMND2GxxU3x datasheet was cloned from
+	 * (AD DA 90 95 46, 5th byte bit1:0 = 0b10 => "4 bit / 512 B").
+	 * Only the first three bytes are matched here: the datasheet table
+	 * is for the U3J revision while the boards carry U3D, so the 4th/5th
+	 * bytes are not guaranteed and a mismatch would silently drop this
+	 * entry.  0xf8/0xda/0x90 already identifies the part uniquely.
+	 *
+	 * 4-bit/512B matters: the flash content (UBI + BBT) on these boards
+	 * was programmed by the OEM loader with exactly that geometry, so it
+	 * is a data-compatibility requirement, not a performance choice.
+	 */
+	{"FMND2G08U3D 2G 3.3V 8-bit",
+		{ .id = {0xf8, 0xda, 0x90} },
+		  SZ_2K, SZ_256, SZ_128K, 0, 3, 64, NAND_ECC_INFO(4, SZ_512) },
 
 	LEGACY_ID_NAND("NAND 4MiB 5V 8-bit",   0x6B, 4, SZ_8K, SP_OPTIONS),
 	LEGACY_ID_NAND("NAND 4MiB 3,3V 8-bit", 0xE3, 4, SZ_8K, SP_OPTIONS),
@@ -194,6 +213,7 @@ struct nand_manufacturer nand_manuf_ids[] = {
 	{NAND_MFR_SANDISK, "SanDisk"},
 	{NAND_MFR_INTEL, "Intel"},
 	{NAND_MFR_ATO, "ATO"},
+	{NAND_MFR_FIDELIX, "Fidelix"},
 	{0x0, "Unknown"}
 };
 

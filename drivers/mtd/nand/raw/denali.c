@@ -1173,25 +1173,36 @@ static int denali_ecc_setup(struct mtd_info *mtd, struct nand_chip *chip,
 
 		if (!chip->ecc.size && !chip->ecc.strength) {
 			/*
-			 * Priority 2: geometry the flash reports about itself
-			 * (ONFI/JEDEC parameter page, or a nand_ids[] entry
-			 * that carries NAND_ECC_INFO).  This is what makes a
-			 * board with a different chip work without touching
-			 * the driver.
-			 *
-			 * Known exception: the GM630's FMND2G08U3D (f8 da).
-			 * Its existing content is 4-bit/512B (the OEM loader
-			 * and the ZTE kernel both decode it that way), but an
-			 * ONFI parameter page reports the chip's *maximum*
-			 * capability and may well say 8-bit.  Letting the
-			 * chip "self-configure" here would silently re-break
-			 * this very board, so that ID is pinned below.
+			 * The board's FMND2G08U3D (f8 da 90) is described in
+			 * nand_ids.c, so the geometry and the ECC requirement
+			 * (4-bit/512B, as advertised by the chip's 5th ID byte)
+			 * are already known here.  Re-assert the 4-bit/512B
+			 * requirement explicitly: the UBI and BBT content on
+			 * this board was written by the OEM loader with that
+			 * geometry, so a later ONFI parameter page ("max
+			 * capability", typically 8-bit) or a fork that widens
+			 * the nand_ids entry must not silently change it - the
+			 * symptom would look like flash corruption.
 			 */
-			int known_gm630 = (chip->id.data[0] == 0xf8 &&
-					   chip->id.data[1] == 0xda);
+			printf("Denali: flash ID %02x %02x %02x %02x %02x %02x %02x %02x\n",
+			       chip->id.data[0], chip->id.data[1],
+			       chip->id.data[2], chip->id.data[3],
+			       chip->id.data[4], chip->id.data[5],
+			       chip->id.data[6], chip->id.data[7]);
 
-			if (!known_gm630 && chip->ecc_step_ds &&
-			    chip->ecc_strength_ds &&
+			if (chip->id.data[0] == 0xf8 && chip->id.data[1] == 0xda) {
+				chip->ecc_step_ds = 512;
+				chip->ecc_strength_ds = 4;
+			}
+
+			/*
+			 * Priority 2: geometry the flash reports about itself
+			 * (a nand_ids[] full-ID entry carrying NAND_ECC_INFO,
+			 * or the ONFI/JEDEC parameter page).  This is what lets
+			 * a board with a different chip work without touching
+			 * the driver.
+			 */
+			if (chip->ecc_step_ds && chip->ecc_strength_ds &&
 			    !nand_match_ecc_req(chip, denali->ecc_caps,
 						oobavail)) {
 				printf("Denali: ECC from flash ID: %d-bit/%dB (was %d-bit/%dB requested)\n",
