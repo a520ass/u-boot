@@ -698,6 +698,67 @@ static void zx_rx_release(struct zx_gmac_priv *priv, int q, int class, u32 n)
 }
 
 /* ---- eth_ops -------------------------------------------------------- */
+
+/* Resolve the negotiated speed/duplex like the kernel's genphy: 1000M
+ * from the 1000BASE-T status register (reg 10), 100/10 from the link
+ * partner abilities (reg 5) intersected with our advertisement (reg 4).
+ * The MAC must follow the result: it shares the GMII clock domain with
+ * the PHY, and a fixed 1000M config drops every frame on a 100M link. */
+static void zx_phy_resolve(void __iomem *mdio, int addr, int *speed, bool *full)
+{
+	int stat1000 = zx_mdio_read(mdio, addr, MII_STAT1000);
+	int lpa, adv, common;
+
+	if (stat1000 >= 0 && (stat1000 & LPA_1000FULL)) {
+		*speed = 1000;
+		*full = true;
+		return;
+	}
+
+	lpa = zx_mdio_read(mdio, addr, MII_LPA);
+	adv = zx_mdio_read(mdio, addr, MII_ADVERTISE);
+	common = (lpa >= 0 ? lpa : 0) & (adv >= 0 ? adv : 0);
+
+	if (common & LPA_100FULL) {
+		*speed = 100;
+		*full = true;
+	} else if (common & LPA_100HALF) {
+		*speed = 100;
+		*full = false;
+	} else if (common & LPA_10FULL) {
+		*speed = 10;
+		*full = true;
+	} else {
+		*speed = 10;
+		*full = false;
+	}
+}
+
+/* Kernel zx_port_set_speed(): program the MAC port for the PHY's speed. */
+static void zx_port_set_speed(struct zx_gmac_priv *priv, int port, int speed,
+			      bool full)
+{
+	void __iomem *pb = priv->base + ZX_MAC_PORT(port);
+	u32 val = zx_read(pb, ZX_MAC_CTRL);
+
+	if (speed == 1000) {
+		val &= ~(ZX_MAC_CTRL_MII | ZX_MAC_CTRL_100);
+		val |= ZX_MAC_CTRL_FD;
+	} else {
+		if (full) {
+			val |= ZX_MAC_CTRL_MII | ZX_MAC_CTRL_FD;
+		} else {
+			val &= ~ZX_MAC_CTRL_FD;
+			val |= ZX_MAC_CTRL_MII;
+		}
+		if (speed == 100)
+			val |= ZX_MAC_CTRL_100;
+		else
+			val &= ~ZX_MAC_CTRL_100;
+	}
+	zx_write(pb, ZX_MAC_CTRL, val);
+}
+
 static int zx_gmac_start(struct udevice *dev)
 {
 	struct zx_gmac_priv *priv = dev_get_priv(dev);
@@ -769,24 +830,32 @@ static int zx_gmac_start(struct udevice *dev)
 		}
 	}
 
-	/* Per-port link report + enable every MAC port. */
+	/* Per-port link report + speed/duplex/enable.  The MAC follows the
+	 * negotiated speed (kernel zx_mac_link_up behaviour): a fixed
+	 * 1000M MAC config silently drops all frames on a 100M link. */
 	for (i = 0; i < ZX_NUM_PHY_PORTS; i++) {
 		void __iomem *pb = base + ZX_MAC_PORT(zx_phy_port[i]);
 		int bmsr = zx_mdio_read(priv->mdio, zx_phy_addr[i], ZX_MII_BMSR);
 
-		printf("zx_gmac: port%d (PHY%d) %s (%s)\n", zx_phy_port[i],
-		       zx_phy_addr[i],
-		       (bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS)) ?
-		       "link up" : "no link",
-		       (bmsr >= 0 && (bmsr & ZX_BMSR_ANEGCOMPLETE)) ?
-		       "ANEG done" : "ANEG pending");
-
-		/* Enable this MAC port (1000 Mbps full duplex). */
 		zx_write(pb, ZX_MAC_CTRL, 0x00bbe000);
-		val = zx_read(pb, ZX_MAC_CTRL);
-		val &= ~(ZX_MAC_CTRL_MII | ZX_MAC_CTRL_100);
-		val |= ZX_MAC_CTRL_FD | ZX_MAC_CTRL_EN;
-		zx_write(pb, ZX_MAC_CTRL, val);
+		if (bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS)) {
+			int speed;
+			bool full;
+
+			zx_phy_resolve(priv->mdio, zx_phy_addr[i], &speed,
+				       &full);
+			zx_port_set_speed(priv, zx_phy_port[i], speed, full);
+			val = zx_read(pb, ZX_MAC_CTRL) | ZX_MAC_CTRL_EN;
+			zx_write(pb, ZX_MAC_CTRL, val);
+			printf("zx_gmac: port%d (PHY%d) link up, %dM %s duplex (%s)\n",
+			       zx_phy_port[i], zx_phy_addr[i], speed,
+			       full ? "full" : "half",
+			       (bmsr & ZX_BMSR_ANEGCOMPLETE) ? "ANEG done" :
+							       "ANEG pending");
+		} else {
+			printf("zx_gmac: port%d (PHY%d) no link (ANEG pending)\n",
+			       zx_phy_port[i], zx_phy_addr[i]);
+		}
 	}
 
 	if (!any_link)
