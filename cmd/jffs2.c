@@ -459,17 +459,24 @@ static struct part_info* jffs2_part_info(struct mtd_device *dev, unsigned int pa
 /**
  * Select the MTD partition the JFFS2 commands operate on.
  *
- * Without CONFIG_CMD_MTDPARTS the target used to be fixed at compile time by
- * CONFIG_JFFS2_PART_OFFSET / CONFIG_JFFS2_PART_SIZE.  The environment
- * variable "jffs2part" now overrides it with the label of any partition the
- * MTD layer knows about (the device-tree "fixed-partitions" children, i.e.
- * the same names "mtd list" prints):
+ * The target is chosen in this order:
  *
- *     setenv jffs2part wlan-fs
- *     fsls /
+ *   1. environment variable "jffs2part" - the label of any partition the MTD
+ *      layer knows about (the device-tree "fixed-partitions" children, i.e.
+ *      the same names "mtd list" prints):
  *
- * Unset/empty keeps the compiled-in default, so existing setups are
- * unaffected.
+ *          setenv jffs2part wlan-fs
+ *          fsls /
+ *
+ *   2. CONFIG_JFFS2_DEFAULT_PART, when the board defines it (the GM630 points
+ *      it at "usercfg").  It goes through the same MTD lookup, so the offset
+ *      cannot drift away from the device tree;
+ *
+ *   3. CONFIG_JFFS2_PART_OFFSET / CONFIG_JFFS2_PART_SIZE, which is also the
+ *      fallback when the default label cannot be found.
+ *
+ * A label named explicitly in "jffs2part" that does not exist is an error,
+ * so a typo cannot silently read a different region.
  *
  * @param part	partition description to fill in
  * Return: 0 on success (or nothing selected), negative on a bad label
@@ -477,10 +484,17 @@ static struct part_info* jffs2_part_info(struct mtd_device *dev, unsigned int pa
 static int jffs2_part_select(struct part_info *part)
 {
 #ifdef JFFS2_PART_SELECT
-	const char *name = env_get("jffs2part");
+	const char *env_name = env_get("jffs2part");
+	const char *name = env_name;
+	bool from_env = env_name && *env_name;
 	struct mtd_info *mtd, *parent;
 	static bool probed;
 	u64 offset;
+
+#ifdef CONFIG_JFFS2_DEFAULT_PART
+	if (!from_env)
+		name = CONFIG_JFFS2_DEFAULT_PART;
+#endif
 
 	if (!name || !*name) {
 		part->offset = CONFIG_JFFS2_PART_OFFSET;
@@ -497,9 +511,18 @@ static int jffs2_part_select(struct part_info *part)
 
 	mtd = get_mtd_device_nm(name);
 	if (IS_ERR(mtd)) {
-		printf("JFFS2: no MTD partition named '%s' (see \"mtd list\")\n",
-		       name);
-		return -ENODEV;
+		if (from_env) {
+			printf("JFFS2: no MTD partition named '%s' (see \"mtd list\")\n",
+			       name);
+			return -ENODEV;
+		}
+
+		printf("JFFS2: default partition '%s' not found, using 0x%x+0x%x\n",
+		       name, CONFIG_JFFS2_PART_OFFSET,
+		       CONFIG_JFFS2_PART_SIZE);
+		part->offset = CONFIG_JFFS2_PART_OFFSET;
+		part->size = CONFIG_JFFS2_PART_SIZE;
+		return 0;
 	}
 
 	/* Partitions may be nested; the sum of the parents' offsets is the
@@ -510,9 +533,10 @@ static int jffs2_part_select(struct part_info *part)
 
 	part->offset = (u32)offset;
 	part->size = (u32)mtd->size;
-	printf("JFFS2: using MTD partition '%s' (offset 0x%llx, size 0x%llx)\n",
+	printf("JFFS2: using MTD partition '%s' (offset 0x%llx, size 0x%llx)%s\n",
 	       mtd->name, (unsigned long long)offset,
-	       (unsigned long long)mtd->size);
+	       (unsigned long long)mtd->size,
+	       from_env ? "" : " [default]");
 
 	put_mtd_device(mtd);
 	return 0;

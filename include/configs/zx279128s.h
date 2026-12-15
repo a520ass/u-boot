@@ -43,4 +43,12 @@
 	"gatewayip=192.168.1.1\0" \
 	"bootkernel=bootm ${loadaddr} - ${fdtcontroladdr}\0"
 
+/*
+ * Default JFFS2 partition for the fsload/fsls/fsinfo commands.  Resolved by
+ * label through the MTD layer (same table as "mtd list"), so it always
+ * matches the device tree; "setenv jffs2part <label>" overrides it per boot.
+ * usercfg is the vendor's read/write configuration area, 8 MiB at 0x4c00000.
+ */
+#define CONFIG_JFFS2_DEFAULT_PART	"usercfg"
+
 #endif /* __ZX279128S_CONFIG_H */
