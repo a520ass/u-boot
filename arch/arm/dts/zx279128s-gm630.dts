@@ -208,7 +208,11 @@
 		 * port0=wan (PHY 10), port1..3=lan1..3 (PHY 11..13). */
 		gmac: ethernet@92000000 {
 			compatible = "zte,zx279128s-gmac";
-			reg = <0x09200000 0x00400000>;
+			/* NOTE: 0x92000000, in the high peripheral window next to
+			 * the Top CRM (0x94000000).  A leading-zero typo here
+			 * (0x09200000) silently probes a nonexistent block and
+			 * data-aborts at base + 0x200000. */
+			reg = <0x92000000 0x00400000>;
 			phy-mode = "internal";
 			phy-handle = <&phy10>;
 			status = "okay";
@@ -216,7 +220,7 @@
 
 		mdio: mdio@9a101000 {
 			compatible = "zte,zx279128s-mdio";
-			reg = <0x09a101000 0x18>;
+			reg = <0x9a101000 0x18>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "okay";
