@@ -1,0 +1,32 @@
+if ARCH_ZX279128S
+
+config TARGET_ZX279128S_GM630
+	bool "ZTE ZXHN GM630 (ZX279128S, 2nd-stage U-Boot)"
+	select CPU_V7A
+	select DM
+	select DM_SERIAL
+	select OF_CONTROL
+	select ZTE_UART_SERIAL
+	select CLK
+	imply CMD_USB
+	imply CMD_SYSBOOT
+	imply CMD_MTD
+	imply CMD_EXT4
+	imply CMD_FAT
+
+config SYS_VENDOR
+	default "zte"
+
+config SYS_BOARD
+	default "zx279128s"
+
+config SYS_CONFIG_NAME
+	default "zx279128s"
+
+config TEXT_BASE
+	default 0x40008000
+
+config CUSTOM_SYS_INIT_SP_ADDR
+	default 0x4f000000
+
+endif

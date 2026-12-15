@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: GPL-2.0+ */
+/*
+ * Config header for ZTE ZX279128S based boards (ZXHN GM630).
+ *
+ * This is a 2nd-stage U-Boot loaded by the stock U-Boot via "bootm".
+ * DDR is already initialized by the stock loader; only the SDRAM base
+ * is needed here.  Everything else comes from the device tree / Kconfig.
+ */
+
+#ifndef __ZX279128S_CONFIG_H
+#define __ZX279128S_CONFIG_H
+
+/* Physical memory map: 512 MiB DDR at 0x40000000 */
+#define CFG_SYS_SDRAM_BASE		0x40000000
+
+/*
+ * Cortex-A9 global timer (64-bit) at 0x800200.  lib/time.c only reads the
+ * low 32-bit counter at CFG_SYS_TIMER_COUNTER, which is fine for U-Boot's
+ * get_timer()/udelay().  The A9 peripheral clock runs at 500 MHz on the
+ * GM630 (CPU 1 GHz, PERIPHCLK = CPU/2).
+ */
+#define CFG_SYS_TIMER_COUNTER	0x00800200
+#define CFG_SYS_TIMER_RATE	500000000
+
+/* Watchdog (A9 TWD) used for reset */
+#define ZX_WDT_BASE		0x00800620
+
+/* Top CRM: USB clock gates / reset deassert (see board.c usb_crm_force_on) */
+#define ZX_TOP_CRM_BASE		0x94000000
+
+#endif /* __ZX279128S_CONFIG_H */
