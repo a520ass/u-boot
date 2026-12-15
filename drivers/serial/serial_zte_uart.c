@@ -180,8 +180,16 @@ static int zte_uart_pending(struct udevice *dev, bool input)
 
 	if (input)
 		return zte_uart_tstc(priv->regs);
-	else
-		return !(fr & ZTE_UART_FR_TXFF);
+
+	/* Output-side contract: "number of waiting characters, 0 for
+	 * none".  TXFE (FIFO empty) means nothing is waiting.  The old
+	 * code returned !TXFF ("FIFO not full"), which is 1 almost
+	 * always, so _serial_flush()'s while (pending > 0) spun forever
+	 * whenever the FIFO had room: do_reset() hung in its flush()
+	 * before ever reaching reset_cpu(), leaving `reset` silently
+	 * dead ("resetting ..." then nothing).  Same polarity as
+	 * pl01x (FR_TXFE) and ns16550 (LSR_THRE). */
+	return (fr & ZTE_UART_FR_TXFE) ? 0 : 1;
 }
 
 static const struct dm_serial_ops zte_uart_ops = {

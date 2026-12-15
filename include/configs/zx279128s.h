@@ -16,11 +16,17 @@
 /*
  * Cortex-A9 global timer (64-bit) at 0x800200.  lib/time.c only reads the
  * low 32-bit counter at CFG_SYS_TIMER_COUNTER, which is fine for U-Boot's
- * get_timer()/udelay().  The A9 peripheral clock runs at 500 MHz on the
- * GM630 (CPU 1 GHz, PERIPHCLK = CPU/2).
+ * get_timer()/udelay().  Clock measured on hardware: during one
+ * udelay(200000) - which waits exactly 100M GT ticks at the old 500 MHz
+ * setting - the TWD watchdog drained ~298.6M of its 300M ticks, i.e. the
+ * WDT:GT clock ratio is ~3:1.  The stock "watchdog reset 1000" loads
+ * 300M ticks for 1000 ms, so the WDT runs at 300 MHz and the global
+ * timer at ~100 MHz (PERIPHCLK = 200 MHz / 2).  The earlier 500 MHz
+ * guess (CPU/2) made every U-Boot delay 5x too long (bootdelay=3 took
+ * ~15 s of wall time).
  */
 #define CFG_SYS_TIMER_COUNTER	0x00800200
-#define CFG_SYS_TIMER_RATE	500000000
+#define CFG_SYS_TIMER_RATE	100000000
 
 /* Watchdog (A9 TWD) used for reset */
 #define ZX_WDT_BASE		0x00800620
