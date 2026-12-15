@@ -181,6 +181,11 @@ int net_lwip_dns_init(void)
 /*
  * Initialize the network stack if needed and start the current device if valid
  */
+void net_lwip_eth_stop(void)
+{
+	eth_halt();
+}
+
 int net_lwip_eth_start(void)
 {
 	int ret;
