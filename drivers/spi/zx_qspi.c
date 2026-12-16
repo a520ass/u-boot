@@ -23,6 +23,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
+#include <linux/string.h>
 #include <spi.h>
 #include <spi-mem.h>
 
@@ -75,7 +76,9 @@
 #define ZX_QSPI_DUMMY_BYTE_NUM			12	/* [15:12] */
 #define ZX_QSPI_DUMMY_BIT_NUM			8	/* [10:8] */
 #define ZX_QSPI_ADDR_BYTE_NUM			5	/* [6:5] */
-#define ZX_QSPI_ADDR_MULTI_LINE_EN		BIT(4)
+/* bit 4 = ADDR_MULTI_LINE_EN is deliberately not defined: the vendor driver
+ * never sets it (address phases are single-line on this controller) and an
+ * untested multi-line address mode is not worth carrying. */
 #define ZX_QSPI_DATA_MULTI_LINE_EN		BIT(2)
 #define ZX_QSPI_TRANS_MOD			BIT(0)
 
@@ -128,15 +131,24 @@ struct zx_qspi_priv {
 	u32 speed_hz;
 };
 
+/*
+ * The FIFO only moves whole 32-bit words, so a transfer whose length is not a
+ * multiple of 4 needs its tail word split (read) or assembled (write) in a
+ * local variable.  Rounding the length up with ALIGN(len, 4) and indexing the
+ * caller's buffer directly - which is what the vendor driver does - touches up
+ * to 3 bytes past its end; harmless only as long as every transfer happens to
+ * be 4-aligned (page 2048, OOB 64 and 40 all are, but OOB sizes like 42 are
+ * legal and would overrun).
+ */
 static int zx_qspi_read_fifo(struct zx_qspi_priv *priv, u32 len, void *buf)
 {
-	u32 words = ALIGN(len, 4) / 4;
+	u32 full = len / 4;
 	u32 *p = buf;
 	u32 cnt = 0;
 	u32 sw;
 	int ret;
 
-	while (cnt < words) {
+	while (cnt < full) {
 		ret = readl_poll_timeout(priv->base + ZX_QSPI_SW_REG, sw,
 					 sw & ZX_QSPI_RX_FIFO_CNT_MASK, 30000);
 		if (ret) {
@@ -146,9 +158,24 @@ static int zx_qspi_read_fifo(struct zx_qspi_priv *priv, u32 len, void *buf)
 		}
 
 		sw = min((u32)((sw & ZX_QSPI_RX_FIFO_CNT_MASK) >> 8),
-			 words - cnt);
+			 full - cnt);
 		while (sw--)
 			p[cnt++] = readl(priv->base + ZX_QSPI_DATA_REG);
+	}
+
+	if (len & 3) {
+		u32 tail;
+
+		ret = readl_poll_timeout(priv->base + ZX_QSPI_SW_REG, sw,
+					 sw & ZX_QSPI_RX_FIFO_CNT_MASK, 30000);
+		if (ret) {
+			dev_err(priv->dev, "rx fifo timeout on tail (len %u, sw %#x)\n",
+				len, sw);
+			return ret;
+		}
+
+		tail = readl(priv->base + ZX_QSPI_DATA_REG);
+		memcpy((u8 *)buf + full * 4, &tail, len & 3);
 	}
 
 	return 0;
@@ -157,13 +184,13 @@ static int zx_qspi_read_fifo(struct zx_qspi_priv *priv, u32 len, void *buf)
 static int zx_qspi_write_fifo(struct zx_qspi_priv *priv, u32 len,
 			      const void *buf)
 {
-	u32 words = ALIGN(len, 4) / 4;
+	u32 full = len / 4;
 	const u32 *p = buf;
 	u32 cnt = 0;
 	u32 sw;
 	int ret;
 
-	while (cnt < words) {
+	while (cnt < full) {
 		ret = readl_poll_timeout(priv->base + ZX_QSPI_SW_REG, sw,
 					 sw & ZX_QSPI_TX_FIFO_CNT_MASK, 30000);
 		if (ret) {
@@ -173,9 +200,26 @@ static int zx_qspi_write_fifo(struct zx_qspi_priv *priv, u32 len,
 		}
 
 		sw = min((u32)((sw & ZX_QSPI_TX_FIFO_CNT_MASK) >> 16),
-			 words - cnt);
+			 full - cnt);
 		while (sw--)
 			writel(p[cnt++], priv->base + ZX_QSPI_DATA_REG);
+	}
+
+	if (len & 3) {
+		u32 tail = 0;
+
+		ret = readl_poll_timeout(priv->base + ZX_QSPI_SW_REG, sw,
+					 sw & ZX_QSPI_TX_FIFO_CNT_MASK, 30000);
+		if (ret) {
+			dev_err(priv->dev, "tx fifo timeout on tail (len %u, sw %#x)\n",
+				len, sw);
+			return ret;
+		}
+
+		/* The controller clocks out only BYTE_NUM bytes, so the padded
+		 * bytes of this word never reach the flash. */
+		memcpy(&tail, (const u8 *)buf + full * 4, len & 3);
+		writel(tail, priv->base + ZX_QSPI_DATA_REG);
 	}
 
 	return 0;
@@ -271,8 +315,6 @@ static int zx_qspi_exec_op(struct spi_slave *slave,
 				op->addr.buswidth * op->addr.nbytes);
 			return -EIO;
 		}
-		if (op->addr.buswidth > 1)
-			ctrl2 |= ZX_QSPI_ADDR_MULTI_LINE_EN;
 	}
 
 	if (op->dummy.nbytes && op->dummy.buswidth) {

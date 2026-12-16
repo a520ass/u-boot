@@ -1086,47 +1086,29 @@ static void denali_hw_init(struct denali_nand_info *denali)
 		denali->oob_skip_bytes = ioread32(denali->reg +
 						  SPARE_AREA_SKIP_BYTES);
 
-	/* Snapshot the ECC geometry left by the previous bootloader BEFORE
-	 * reprogramming anything: flash contents were written with it and
-	 * denali_ecc_setup() must adopt the same geometry to read them.
-	 * Mirrors the vendor kernel's ZTE auto-ECC logic.
-	 *
-	 * GM630 notes (measured on hardware): the old Denali IP here has no
-	 * CFG_DATA_BLOCK_SIZE register (reads back 0 - 512B step is hardwired),
-	 * and the bootloader leaves ECC_CORRECTION.ERASE_THRESHOLD at 0 and
-	 * may leave ECC_ENABLE clear, so neither is a validity requirement.
-	 * The raw values are always printed so a failed adoption is visible. */
+	/* Print the ECC geometry left behind by the previous bootloader before
+	 * reprogramming anything.  This is DIAGNOSTICS ONLY - it is not used to
+	 * select the geometry, and must not be: on this IP CFG_DATA_BLOCK_SIZE
+	 * reads back 0 (the 512B step is hardwired, there is no such register),
+	 * ECC_CORRECTION.ERASE_THRESHOLD reads back inconsistently, and the
+	 * loader may leave ECC_ENABLE clear.  Geometry selection lives in
+	 * denali_ecc_setup() and comes from the flash ID / DT instead. */
 	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
 		u32 ecc_en = ioread32(denali->reg + ECC_ENABLE);
 		u32 ecc_corr = ioread32(denali->reg + ECC_CORRECTION);
-		u32 step = ioread32(denali->reg + CFG_DATA_BLOCK_SIZE);
-		u32 main_sz = FIELD_GET(DEVICE_MAIN_AREA_SIZE__VALUE,
-					ioread32(denali->reg +
-						 DEVICE_MAIN_AREA_SIZE));
-		u32 spare_sz = FIELD_GET(DEVICE_SPARE_AREA_SIZE__VALUE,
-					 ioread32(denali->reg +
-						  DEVICE_SPARE_AREA_SIZE));
-		u32 strength = FIELD_GET(ECC_CORRECTION__VALUE, ecc_corr);
 
 		printf("Denali: bootloader ECC snapshot: ecc_en=%u strength=%u threshold=%u step=%u main=%u spare=%u\n",
-		       !!(ecc_en & ECC_ENABLE__FLAG), strength,
+		       !!(ecc_en & ECC_ENABLE__FLAG),
+		       (unsigned int)FIELD_GET(ECC_CORRECTION__VALUE, ecc_corr),
 		       (unsigned int)FIELD_GET(ECC_CORRECTION__ERASE_THRESHOLD,
 					       ecc_corr),
-		       step, main_sz, spare_sz);
-
-		/* Trust CFG_DATA_BLOCK_SIZE only if it holds a sane value;
-		 * old IP (reads 0, no such register) is 512B-step only. */
-		if (step < 256 || !is_power_of_2(step))
-			step = 512;
-
-		if ((strength == 4 || strength == 8) &&
-		    main_sz >= 512 && is_power_of_2(main_sz) &&
-		    spare_sz >= 32 && spare_sz <= 1024) {
-			denali->boot_ecc_step = step;
-			denali->boot_ecc_strength = strength;
-			denali->boot_main_size = main_sz;
-			denali->boot_spare_size = spare_sz;
-		}
+		       ioread32(denali->reg + CFG_DATA_BLOCK_SIZE),
+		       (unsigned int)FIELD_GET(DEVICE_MAIN_AREA_SIZE__VALUE,
+					       ioread32(denali->reg +
+							DEVICE_MAIN_AREA_SIZE)),
+		       (unsigned int)FIELD_GET(DEVICE_SPARE_AREA_SIZE__VALUE,
+					       ioread32(denali->reg +
+							DEVICE_SPARE_AREA_SIZE)));
 	}
 
 	denali_detect_max_banks(denali);
@@ -1166,11 +1148,22 @@ static int denali_ecc_setup(struct mtd_info *mtd, struct nand_chip *chip,
 		 * A wrong spare area size is exactly as fatal as a wrong
 		 * strength: DEVICE_SPARE_AREA_SIZE decides where the
 		 * controller puts the ECC bytes, so a bogus OOB makes every
-		 * single page fail with -EBADMSG.  OEM layout is 2048+64.
+		 * single page fail with -EBADMSG - a symptom that reads like
+		 * flash corruption and is easily missed behind one WARNING
+		 * line.  OEM layout is 2048+64.  Unless the board asked for a
+		 * specific geometry (which implies it knows its own OOB), bail
+		 * out here instead of programming a layout that cannot work.
 		 */
-		if (mtd->oobsize != 64)
-			printf("Denali: WARNING OOB=%u, OEM layout is 2048+64 - reads will fail if this is wrong\n",
-			       mtd->oobsize);
+		if (mtd->oobsize != 64) {
+			if (chip->ecc.size && chip->ecc.strength) {
+				printf("Denali: WARNING OOB=%u (OEM layout is 2048+64), honouring the explicitly requested ECC geometry\n",
+				       mtd->oobsize);
+			} else {
+				printf("Denali: OOB=%u does not match the OEM 2048+64 layout; refusing to program DEVICE_SPARE_AREA_SIZE=%u. Add nand-ecc-strength/-step to the DT node to override.\n",
+				       mtd->oobsize, mtd->oobsize);
+				return -EINVAL;
+			}
+		}
 
 		if (!chip->ecc.size && !chip->ecc.strength) {
 			/*

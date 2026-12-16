@@ -81,9 +81,17 @@ struct nand_flash_dev nand_flash_ids[] = {
 	 * was programmed by the OEM loader with exactly that geometry, so it
 	 * is a data-compatibility requirement, not a performance choice.
 	 */
+	/*
+	 * Field order is pagesize, chipsize, erasesize, and chipsize is in MiB
+	 * (nand_base.c does "chipsize = type->chipsize << 20").  Write the 256
+	 * as a bare number on purpose: SZ_256 is 256 *bytes* and would only
+	 * work here by coincidence, inviting someone to "fix" it into
+	 * SZ_256M and overflow the shift.
+	 */
 	{"FMND2G08U3D 2G 3.3V 8-bit",
 		{ .id = {0xf8, 0xda, 0x90} },
-		  SZ_2K, SZ_256, SZ_128K, 0, 3, 64, NAND_ECC_INFO(4, SZ_512) },
+		  SZ_2K, 256 /* MiB */, SZ_128K, 0, 3, 64,
+		  NAND_ECC_INFO(4, SZ_512) },
 
 	LEGACY_ID_NAND("NAND 4MiB 5V 8-bit",   0x6B, 4, SZ_8K, SP_OPTIONS),
 	LEGACY_ID_NAND("NAND 4MiB 3,3V 8-bit", 0xE3, 4, SZ_8K, SP_OPTIONS),
