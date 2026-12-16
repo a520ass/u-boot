@@ -827,23 +827,32 @@ static int zx_gmac_start(struct udevice *dev)
 	}
 	priv->phys_inited = true;
 
-	/* Wait for link on the ports (up to ~2 s), not just PHY10.  Keep
-	 * waiting while at least one port is still down so a slow link is
-	 * not missed, but stop early once every connected port is up. */
+	/* Wait for a usable link, up to ~2 s.  This loop used to exit only
+	 * when ALL FOUR ports reported link, which on a board with one cable
+	 * plugged in meant burning the complete 200 x 10 ms timeout on every
+	 * single network command (ping, tftpboot, dhcp): an empty port never
+	 * comes up, so the condition could never be met early.  Only one
+	 * egress port is ever needed, so stop as soon as some port has link
+	 * AND has finished auto-negotiation (BMSR bit 5), and only wait
+	 * further while nothing has come up at all - that path is the real
+	 * cold-start ANEG, which takes 1-2 s on gigabit and is paid once.
+	 * In steady state the first poll succeeds and the cost is ~4 MDIO
+	 * reads.  A port that links later is picked up by the next command. */
 	for (i = 0; i < 200; i++) {
-		int up = 0;
+		int aneg_done = 0;
 
 		any_link = 0;
 		for (val = 0; val < ZX_NUM_PHY_PORTS; val++) {
 			int bmsr = zx_mdio_read(priv->mdio, zx_phy_addr[val],
 						ZX_MII_BMSR);
 
-			if (bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS)) {
-				up++;
-				any_link = 1;
-			}
+			if (bmsr < 0 || !(bmsr & ZX_BMSR_LINK_STATUS))
+				continue;
+			any_link = 1;
+			if (bmsr & ZX_BMSR_ANEGCOMPLETE)
+				aneg_done = 1;
 		}
-		if (up == ZX_NUM_PHY_PORTS)
+		if (any_link && aneg_done)
 			break;
 		mdelay(10);
 	}
