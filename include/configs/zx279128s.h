@@ -35,12 +35,35 @@
  * across resets), so bake the lab defaults in: every boot starts ready for
  * "tftpboot"/"dhcp" against 192.168.1.3.  "setenv" at runtime still
  * overrides these; a successful "dhcp" rewrites ipaddr/serverip/gatewayip.
+ *
+ * The *_addr_r variables are the distro-boot convention names that the
+ * bootstd bootmeths (extlinux, pxe, script) look up - bootstd does NOT
+ * derive them from CONFIG_SYS_LOAD_ADDR, so without them "boot" fails with
+ * "missing environment variable: kernel_addr_r" even for a perfectly good
+ * bootable USB stick.  Layout inside the 512 MiB at 0x40000000:
+ *
+ *   0x44000000  kernel_addr_r   (= SYS_LOAD_ADDR, 32 MiB to 0x46000000)
+ *   0x46c00000  fdtoverlay_addr_r
+ *   0x46e00000  pxefile_addr_r
+ *   0x46f00000  scriptaddr
+ *   0x47000000  fdt_addr_r      (1 MiB)
+ *   0x48000000  ramdisk_addr_r  (up to 0x50000000)
+ *   0x50000000  gmac DMA arena  (16 MiB, drivers/net/zx279128s_gmac.c)
+ *   0x5f......  U-Boot itself after relocation, malloc pool and stack
+ *
+ * so nothing above may cross 0x50000000.
  */
 #define CFG_EXTRA_ENV_SETTINGS \
 	"ipaddr=192.168.1.63\0" \
 	"serverip=192.168.1.3\0" \
 	"netmask=255.255.255.0\0" \
 	"gatewayip=192.168.1.1\0" \
+	"kernel_addr_r=0x44000000\0" \
+	"fdtoverlay_addr_r=0x46c00000\0" \
+	"pxefile_addr_r=0x46e00000\0" \
+	"scriptaddr=0x46f00000\0" \
+	"fdt_addr_r=0x47000000\0" \
+	"ramdisk_addr_r=0x48000000\0" \
 	"bootkernel=bootm ${loadaddr} - ${fdtcontroladdr}\0"
 
 /*
