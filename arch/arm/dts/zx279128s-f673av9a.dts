@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * ZTE F673AV9A device tree for the 2nd-stage U-Boot.
+ *
+ * Same SoC as the GM630 (ZX279128S), but the boot medium is different: this
+ * board has a 256 MiB SPI-NAND (Micron MT29F2G01ABAGDWB) hanging off the ZTE
+ * SPI flash controller at 0x94406000, and the stock DTB leaves the parallel
+ * Denali controller disabled.  The partition table below is the stock
+ * /proc/mtd layout, taken from the OpenWrt sanechips target.
+ *
+ * DDR, core clocks and pinmux are already up: the stock first-stage loader
+ * runs from this very SPI-NAND, so it has configured the controller's clocks
+ * before jumping here.  The driver still re-gates and re-divides them, which
+ * is harmless and makes the tree independent of whatever state it inherits.
+ */
+
+/dts-v1/;
+
+/ {
+	model = "ZTE F673AV9A";
+	compatible = "zte,f673av9a", "zte,zx279128s";
+
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyAMA0,115200n8 earlycon=zteuart,0x94404000";
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x20000000>;	/* 512 MiB */
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		uart0: serial@94404000 {
+			compatible = "zte,zx279127-uart";
+			reg = <0x94404000 0x1000>;
+			/* The stock loader has already configured 115200 8N1. */
+			skip-init;
+			status = "okay";
+		};
+
+		/* ZTE SPI flash controller.  The clock gate lives in the LSP0
+		 * block at 0x94400000 + 0x18 and is programmed by the driver. */
+		spifc: spi@94406000 {
+			compatible = "zte,zx279128s-spifc";
+			reg = <0x94406000 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			spi_nand: flash@0 {
+				compatible = "spi-nand";
+				reg = <0>;
+				spi-max-frequency = <50000000>;
+				spi-tx-bus-width = <1>;
+				spi-rx-bus-width = <2>;
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				/*
+				 * Stock /proc/mtd layout, 256 MiB, 128 KiB
+				 * erase blocks.  "others" deliberately has no
+				 * read-only flag: the last erase block
+				 * (0x5e0000..0x600000) holds the U-Boot
+				 * environment, see CONFIG_ENV_OFFSET.
+				 */
+				partitions {
+					compatible = "fixed-partitions";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					partition@0 {
+						label = "u-boot";
+						reg = <0x00000000 0x00200000>;
+						read-only;
+					};
+
+					partition@200000 {
+						label = "others";
+						reg = <0x00200000 0x00400000>;
+					};
+
+					partition@600000 {
+						label = "parameter";
+						reg = <0x00600000 0x00400000>;
+						read-only;
+					};
+
+					partition@a00000 {
+						label = "wlan-fs";
+						reg = <0x00a00000 0x003e0000>;
+					};
+
+					partition@de0000 {
+						label = "wlan-cal";
+						reg = <0x00de0000 0x00020000>;
+					};
+
+					partition@e00000 {
+						label = "usercfg";
+						reg = <0x00e00000 0x00800000>;
+					};
+
+					partition@1600000 {
+						label = "middleware";
+						reg = <0x01600000 0x00400000>;
+					};
+
+					partition@1a00000 {
+						label = "kernel1";
+						reg = <0x01a00000 0x02000000>;
+					};
+
+					partition@3a00000 {
+						label = "kernel2";
+						reg = <0x03a00000 0x02000000>;
+					};
+
+					partition@5a00000 {
+						label = "osgi1";
+						reg = <0x05a00000 0x03200000>;
+					};
+
+					partition@8c00000 {
+						label = "osgi2";
+						reg = <0x08c00000 0x03200000>;
+					};
+
+					partition@be00000 {
+						label = "ubi_data";
+						reg = <0x0be00000 0x04100000>;
+					};
+				};
+			};
+		};
+
+		/* USB 2.0 DWC2 @ 0x09000000, the front-panel port. */
+		usb2: usb@9000000 {
+			compatible = "snps,dwc2";
+			reg = <0x09000000 0x00010000>;
+			dr_mode = "host";
+			status = "okay";
+		};
+
+		/* USB 3.0 DWC3 @ 0x09100000. */
+		usb3: usb@9100000 {
+			compatible = "snps,dwc3";
+			reg = <0x09100000 0x00100000>;
+			dr_mode = "host";
+			status = "okay";
+		};
+
+		/* Integrated 5-port GbE switch, same wiring as the GM630:
+		 * port0 = wan (PHY 10), port1..3 = lan1..3 (PHY 11..13). */
+		gmac: ethernet@92000000 {
+			compatible = "zte,zx279128s-gmac";
+			reg = <0x92000000 0x00400000>;
+			local-mac-address = [ 02 11 22 33 44 66 ];
+			phy-mode = "internal";
+			phy-handle = <&phy10>;
+			status = "okay";
+		};
+
+		mdio: mdio@9a101000 {
+			compatible = "zte,zx279128s-mdio";
+			reg = <0x9a101000 0x18>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			phy10: ethernet-phy@a {
+				reg = <10>;
+			};
+			phy11: ethernet-phy@b {
+				reg = <11>;
+			};
+			phy12: ethernet-phy@c {
+				reg = <12>;
+			};
+			phy13: ethernet-phy@d {
+				reg = <13>;
+			};
+		};
+	};
+};

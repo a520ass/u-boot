@@ -14,6 +14,22 @@ config TARGET_ZX279128S_GM630
 	imply CMD_EXT4
 	imply CMD_FAT
 
+config TARGET_ZX279128S_F673AV9A
+	bool "ZTE F673AV9A (ZX279128S, 2nd-stage U-Boot, SPI-NAND)"
+	select CPU_V7A
+	select DM
+	select DM_SERIAL
+	select DM_SPI
+	select DM_MTD
+	select OF_CONTROL
+	select ZTE_UART_SERIAL
+	select CLK
+	imply CMD_USB
+	imply CMD_SYSBOOT
+	imply CMD_MTD
+	imply CMD_EXT4
+	imply CMD_FAT
+
 config SYS_VENDOR
 	default "zte"
 
