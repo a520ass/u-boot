@@ -71,7 +71,7 @@
  * HTTP_IS_DATA_VOLATILE() below makes every chunk a TCP_WRITE_FLAG_COPY copy
  * that also lives in that heap.  When those allocations fail, httpd gives up
  * and returns without calling tcp_output(), so the whole file data never gets
- * flushed and the request hangs - while the small /api/* JSON responses, which
+ * flushed and the request hangs - while the small /api/ JSON responses, which
  * fit in the 1600-byte default, still work.  That is exactly the signature
  * seen on the bench: "curl /api/device" returns, "curl /" does not.
  */
