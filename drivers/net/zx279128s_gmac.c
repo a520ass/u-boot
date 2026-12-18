@@ -786,7 +786,8 @@ static int zx_gmac_start(struct udevice *dev)
 {
 	struct zx_gmac_priv *priv = dev_get_priv(dev);
 	void __iomem *base = priv->base;
-	int val, i, any_link = 0;
+	int val, i, any_link = 0, budget;
+	bool kicked;
 
 	/* A failed dhcp/bootp clears the runtime net_ip (BOOTP starts from
 	 * 0.0.0.0) and nothing re-runs the env callback afterwards, so a
@@ -809,16 +810,26 @@ static int zx_gmac_start(struct udevice *dev)
 
 	/* Configure + reset ALL four PHYs, kick off auto-negotiation on each.
 	 * The port->PHY map is port0=PHY10(wan), port1..3=PHY11..13(lan1..3).
-	 * Only do this once: resetting the PHYs on every eth_init() drops the
-	 * link for ~2 s, which makes back-to-back commands (ping then
-	 * tftpboot) start with a dead link.  If a PHY still has link, leave
-	 * it alone and reuse the negotiated state. */
+	 *
+	 * Kick ANEG exactly ONCE per boot.  The previous condition was
+	 * "if phys_inited AND this PHY has link, skip", which re-armed
+	 * auto-negotiation on every single eth_init() for as long as a PHY had
+	 * no link -- and "no link" is precisely the state a PHY is in for the
+	 * 1-3 s that ANEG takes.  Result on the bench: every network command
+	 * (tftpboot, dhcp, ping) restarted negotiation from scratch, printed
+	 * "no link (ANEG pending)" for all four ports, left the egress port
+	 * pointing at a dead port, and the transfer then hung until a retry
+	 * happened to arrive after ANEG had finished.  Once ANEG is enabled it
+	 * keeps re-negotiating on its own when a cable is plugged in later, so
+	 * there is no reason to ever touch it again. */
+	kicked = !priv->phys_inited;
 	for (i = 0; i < ZX_NUM_PHY_PORTS; i++) {
 		int addr = zx_phy_addr[i];
 		int bmsr = zx_mdio_read(priv->mdio, addr, ZX_MII_BMSR);
 
-		if (priv->phys_inited &&
-		    bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS))
+		if (!kicked)
+			continue;
+		if (bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS))
 			continue;
 
 		zx5201_config_init(priv->mdio, addr);
@@ -827,18 +838,15 @@ static int zx_gmac_start(struct udevice *dev)
 	}
 	priv->phys_inited = true;
 
-	/* Wait for a usable link, up to ~2 s.  This loop used to exit only
-	 * when ALL FOUR ports reported link, which on a board with one cable
-	 * plugged in meant burning the complete 200 x 10 ms timeout on every
-	 * single network command (ping, tftpboot, dhcp): an empty port never
-	 * comes up, so the condition could never be met early.  Only one
-	 * egress port is ever needed, so stop as soon as some port has link
-	 * AND has finished auto-negotiation (BMSR bit 5), and only wait
-	 * further while nothing has come up at all - that path is the real
-	 * cold-start ANEG, which takes 1-2 s on gigabit and is paid once.
-	 * In steady state the first poll succeeds and the cost is ~4 MDIO
-	 * reads.  A port that links later is picked up by the next command. */
-	for (i = 0; i < 200; i++) {
+	/* Wait for a usable link.  Cold start (we just armed ANEG) gets a
+	 * generous 8 s: a ZX5201 in 1000BASE-T needs 2-4 s to finish, and the
+	 * old 2 s budget systematically expired first, so the very first
+	 * tftpboot always ran against a dead link.  Later commands get 2 s
+	 * because the link is already up and the first poll returns at once.
+	 * Only one egress port is ever needed, so stop as soon as some port
+	 * has link AND has finished auto-negotiation (BMSR bit 5). */
+	budget = kicked ? 800 : 200;
+	for (i = 0; i < budget; i++) {
 		int aneg_done = 0;
 
 		any_link = 0;
@@ -900,10 +908,19 @@ static int zx_gmac_start(struct udevice *dev)
 		}
 	}
 
-	if (!any_link)
-		printf("zx_gmac: warning - no port has link\n");
-	else
-		printf("zx_gmac: egress via port%d\n", priv->active_port);
+	/* No usable port after the wait: fail the init instead of pretending
+	 * success.  The old code returned 0, so tftpboot/dhcp proceeded and
+	 * left every frame on a dead port -- the command looked "stuck" for
+	 * its full retry budget (tens of seconds) instead of erroring out at
+	 * once.  Returning -ENETDOWN makes net_loop abort with a message the
+	 * user can act on ("no link, check the cable") in well under a
+	 * second, and the next command re-runs start() anyway. */
+	if (!any_link) {
+		printf("zx_gmac: no port has link; ANEG still running? cable? - aborting\n");
+		return -ENETDOWN;
+	}
+
+	printf("zx_gmac: egress via port%d\n", priv->active_port);
 
 	zx_write(base, ZX_TM_INT_MASK, ~ZX_TM_INT_RX);
 	zx_dma_enable(priv, true);
