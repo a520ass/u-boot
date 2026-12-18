@@ -74,6 +74,9 @@ DECLARE_GLOBAL_DATA_PTR;
 #define ZX_MAC_PORT(p)		(ZX_MAC_BASE + (p) * ZX_PORT_STRIDE)
 #define ZX_MAC_CTRL		0x000
 #define ZX_MAC_CTRL_EN		GENMASK(1, 0)
+/* Vendor's per-port default word: 100M/full RGMII plus the port-mode bits.
+ * Speed/duplex are overwritten from the PHY right after link comes up. */
+#define ZX_PORT_CTRL_DEFAULT	0x00bbe000
 #define ZX_MAC_CTRL_FD		BIT(13)
 #define ZX_MAC_CTRL_100		BIT(14)
 #define ZX_MAC_CTRL_MII		BIT(15)
@@ -223,6 +226,7 @@ DECLARE_GLOBAL_DATA_PTR;
 #define ZX_MII_BMSR		0x01
 #define ZX_BMCR_ANENABLE	BIT(12)
 #define ZX_BMCR_ANRESTART	BIT(9)
+#define ZX_BMCR_RESET		BIT(15)
 #define ZX_BMSR_LINK_STATUS	BIT(2)
 #define ZX_BMSR_ANEGCOMPLETE	BIT(5)
 
@@ -264,6 +268,7 @@ struct zx_gmac_priv {
 	int phyaddr;
 	int active_port;	/* egress port that last had RX traffic */
 	bool phys_inited;	/* PHYs configured + ANEG kicked once */
+	u8 aneg_retries;	/* hard-reset/re-arm attempts this boot */
 	struct mii_dev *mii_bus;	/* MDIO bus exposed to the mii command */
 };
 
@@ -782,12 +787,115 @@ static void zx_port_set_speed(struct zx_gmac_priv *priv, int port, int speed,
 	zx_write(pb, ZX_MAC_CTRL, val);
 }
 
+/* Bring up the private MDIO controller (idempotent, cheap). */
+static void zx_mdio_bringup(struct zx_gmac_priv *priv)
+{
+	u32 val;
+
+	val = zx_read(priv->mdio, ZX_MDIO_CMD);
+	val &= ~(ZX_MDIO_CMD_START | BIT(15) | BIT(13));
+	val |= ZX_MDIO_CMD_CLK_DIV;
+	zx_write(priv->mdio, ZX_MDIO_CMD, val);
+	zx_write(priv->mdio, ZX_MDIO_STATUS, 0);
+	zx_write(priv->mdio, ZX_MDIO_CFG, 0);
+}
+
+/* Program the MAC-side registers of all four ports.
+ *
+ * This has to happen BEFORE the PHYs are waited on.  The ZX5201 only starts
+ * reporting link once its GMAC port block has been written at least once:
+ * arming ANEG while all four ports sat unprogrammed (zx_hw_init leaves them
+ * with the ENABLE bits cleared) produced "no link (ANEG pending)" for tens of
+ * seconds, and the link appeared right after the port programming that used
+ * to be done after the wait. */
+static void zx_port_mac_defaults(struct zx_gmac_priv *priv)
+{
+	int i;
+
+	for (i = 0; i < ZX_NUM_PHY_PORTS; i++)
+		zx_write(priv->base + ZX_MAC_PORT(zx_phy_port[i]), ZX_MAC_CTRL,
+			 ZX_PORT_CTRL_DEFAULT | ZX_MAC_CTRL_EN);
+}
+
+/* Apply the vendor config_init() sequence + arm auto-negotiation on every PHY
+ * that has no link yet.  Ports that are already up are left untouched. */
+static void zx_phy_kick_aneg(struct zx_gmac_priv *priv)
+{
+	int i;
+
+	for (i = 0; i < ZX_NUM_PHY_PORTS; i++) {
+		int addr = zx_phy_addr[i];
+		int bmsr = zx_mdio_read(priv->mdio, addr, ZX_MII_BMSR);
+
+		if (bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS))
+			continue;
+
+		zx5201_config_init(priv->mdio, addr);
+		zx_mdio_write(priv->mdio, addr, ZX_MII_BMCR,
+			      ZX_BMCR_ANENABLE | ZX_BMCR_ANRESTART);
+	}
+
+	priv->phys_inited = true;
+}
+
+/* Last-resort recovery: hard-reset the dead PHYs, re-apply config_init() and
+ * re-arm ANEG.  A PHY that was still finishing its power-on reset when the
+ * first arm went out ignores that write and stays in ANEG-pending forever. */
+static void zx_phy_hard_reset(struct zx_gmac_priv *priv)
+{
+	int i;
+
+	for (i = 0; i < ZX_NUM_PHY_PORTS; i++) {
+		int addr = zx_phy_addr[i];
+		int bmsr = zx_mdio_read(priv->mdio, addr, ZX_MII_BMSR);
+
+		if (bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS))
+			continue;
+
+		zx_mdio_write(priv->mdio, addr, ZX_MII_BMCR, ZX_BMCR_RESET);
+	}
+
+	/* A ZX5201 needs ~100 ms after BMCR.RESET before it accepts writes.
+	 * CFG_SYS_TIMER_RATE is declared at 500 MHz while the counter really
+	 * runs at ~100 MHz, so mdelay(50) is ~250 ms of real time here. */
+	mdelay(50);
+	zx_phy_kick_aneg(priv);
+}
+
+/* Poll the four PHYs until one of them has link AND has finished ANEG.
+ * Returns 1 on success, 0 when the budget (in mdelay(10) polls, ~50 ms of
+ * real time each on this board) runs out. */
+static int zx_wait_link(struct zx_gmac_priv *priv, int polls)
+{
+	int i, p;
+
+	for (i = 0; i < polls; i++) {
+		int have = 0, done = 0;
+
+		for (p = 0; p < ZX_NUM_PHY_PORTS; p++) {
+			int bmsr = zx_mdio_read(priv->mdio, zx_phy_addr[p],
+						ZX_MII_BMSR);
+
+			if (bmsr < 0 || !(bmsr & ZX_BMSR_LINK_STATUS))
+				continue;
+			have = 1;
+			if (bmsr & ZX_BMSR_ANEGCOMPLETE)
+				done = 1;
+		}
+
+		if (have && done)
+			return 1;
+		mdelay(10);
+	}
+
+	return 0;
+}
+
 static int zx_gmac_start(struct udevice *dev)
 {
 	struct zx_gmac_priv *priv = dev_get_priv(dev);
 	void __iomem *base = priv->base;
-	int val, i, any_link = 0, budget;
-	bool kicked;
+	int val, i, any_link = 0;
 
 	/* A failed dhcp/bootp clears the runtime net_ip (BOOTP starts from
 	 * 0.0.0.0) and nothing re-runs the env callback afterwards, so a
@@ -800,69 +908,33 @@ static int zx_gmac_start(struct udevice *dev)
 			net_ip = string_to_ip(v);
 	}
 
-	/* Init private MDIO controller */
-	val = zx_read(priv->mdio, ZX_MDIO_CMD);
-	val &= ~(ZX_MDIO_CMD_START | BIT(15) | BIT(13));
-	val |= ZX_MDIO_CMD_CLK_DIV;
-	zx_write(priv->mdio, ZX_MDIO_CMD, val);
-	zx_write(priv->mdio, ZX_MDIO_STATUS, 0);
-	zx_write(priv->mdio, ZX_MDIO_CFG, 0);
+	zx_mdio_bringup(priv);
 
-	/* Configure + reset ALL four PHYs, kick off auto-negotiation on each.
-	 * The port->PHY map is port0=PHY10(wan), port1..3=PHY11..13(lan1..3).
-	 *
-	 * Kick ANEG exactly ONCE per boot.  The previous condition was
-	 * "if phys_inited AND this PHY has link, skip", which re-armed
-	 * auto-negotiation on every single eth_init() for as long as a PHY had
-	 * no link -- and "no link" is precisely the state a PHY is in for the
-	 * 1-3 s that ANEG takes.  Result on the bench: every network command
-	 * (tftpboot, dhcp, ping) restarted negotiation from scratch, printed
-	 * "no link (ANEG pending)" for all four ports, left the egress port
-	 * pointing at a dead port, and the transfer then hung until a retry
-	 * happened to arrive after ANEG had finished.  Once ANEG is enabled it
-	 * keeps re-negotiating on its own when a cable is plugged in later, so
-	 * there is no reason to ever touch it again. */
-	kicked = !priv->phys_inited;
-	for (i = 0; i < ZX_NUM_PHY_PORTS; i++) {
-		int addr = zx_phy_addr[i];
-		int bmsr = zx_mdio_read(priv->mdio, addr, ZX_MII_BMSR);
+	/* The MAC side must be live while ANEG runs (see
+	 * zx_port_mac_defaults()). */
+	zx_port_mac_defaults(priv);
 
-		if (!kicked)
-			continue;
-		if (bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS))
-			continue;
+	/* ANEG is normally armed from probe() so that the PHYs negotiate in
+	 * the background while the user watches the boot countdown; this only
+	 * catches the (unlikely) case of start() without probe(). */
+	if (!priv->phys_inited)
+		zx_phy_kick_aneg(priv);
 
-		zx5201_config_init(priv->mdio, addr);
-		zx_mdio_write(priv->mdio, addr, ZX_MII_BMCR,
-			      ZX_BMCR_ANENABLE | ZX_BMCR_ANRESTART);
-	}
-	priv->phys_inited = true;
-
-	/* Wait for a usable link.  Cold start (we just armed ANEG) gets a
-	 * generous 8 s: a ZX5201 in 1000BASE-T needs 2-4 s to finish, and the
-	 * old 2 s budget systematically expired first, so the very first
-	 * tftpboot always ran against a dead link.  Later commands get 2 s
-	 * because the link is already up and the first poll returns at once.
-	 * Only one egress port is ever needed, so stop as soon as some port
-	 * has link AND has finished auto-negotiation (BMSR bit 5). */
-	budget = kicked ? 800 : 200;
-	for (i = 0; i < budget; i++) {
-		int aneg_done = 0;
-
-		any_link = 0;
-		for (val = 0; val < ZX_NUM_PHY_PORTS; val++) {
-			int bmsr = zx_mdio_read(priv->mdio, zx_phy_addr[val],
-						ZX_MII_BMSR);
-
-			if (bmsr < 0 || !(bmsr & ZX_BMSR_LINK_STATUS))
-				continue;
-			any_link = 1;
-			if (bmsr & ZX_BMSR_ANEGCOMPLETE)
-				aneg_done = 1;
-		}
-		if (any_link && aneg_done)
-			break;
-		mdelay(10);
+	/* Wait for a usable link.  Cold start - we just armed ANEG - gets a
+	 * longer budget than a warm one, where the link is already up and the
+	 * first poll returns immediately.  Only one egress port is ever
+	 * needed, so stop as soon as some port has link AND has finished
+	 * auto-negotiation (BMSR bit 5). */
+	if (!zx_wait_link(priv, priv->aneg_retries ? 40 : 120) &&
+	    priv->aneg_retries < 2) {
+		/* Nothing came up: reset the PHYs and arm ANEG again, then give
+		 * them a second full budget.  Done at most twice per boot so a
+		 * board with no cable cannot spin here. */
+		priv->aneg_retries++;
+		printf("zx_gmac: no link yet, resetting PHY and re-arming ANEG (%d/2)\n",
+		       priv->aneg_retries);
+		zx_phy_hard_reset(priv);
+		zx_wait_link(priv, 120);
 	}
 
 	/* Egress port: the switch does NOT forward between ports; every
@@ -887,11 +959,15 @@ static int zx_gmac_start(struct udevice *dev)
 		void __iomem *pb = base + ZX_MAC_PORT(zx_phy_port[i]);
 		int bmsr = zx_mdio_read(priv->mdio, zx_phy_addr[i], ZX_MII_BMSR);
 
-		zx_write(pb, ZX_MAC_CTRL, 0x00bbe000);
+		/* Keep the port enabled: dropping ENABLE here would take the
+		 * MAC side of the link down again and upset ANEG on a port that
+		 * has not finished yet. */
+		zx_write(pb, ZX_MAC_CTRL, ZX_PORT_CTRL_DEFAULT | ZX_MAC_CTRL_EN);
 		if (bmsr >= 0 && (bmsr & ZX_BMSR_LINK_STATUS)) {
 			int speed;
 			bool full;
 
+			any_link = 1;
 			zx_phy_resolve(priv->mdio, zx_phy_addr[i], &speed,
 				       &full);
 			zx_port_set_speed(priv, zx_phy_port[i], speed, full);
@@ -1147,6 +1223,16 @@ static int zx_gmac_probe(struct udevice *dev)
 		}
 		priv->mii_bus = bus;
 	}
+
+	/* Arm auto-negotiation here instead of on the first network command:
+	 * probe runs at "Net:" init, i.e. before the boot countdown and before
+	 * bootstd starts scanning bootdevs, so the PHYs get several seconds of
+	 * background negotiation and the boot-time dhcp does not run into a
+	 * port that is still in ANEG.  The MAC port registers must be
+	 * programmed first (see zx_port_mac_defaults()). */
+	zx_mdio_bringup(priv);
+	zx_port_mac_defaults(priv);
+	zx_phy_kick_aneg(priv);
 
 	printf("zx_gmac: GM630 GMAC @0x%x, MDIO @0x%x, arena @0x%x\n",
 	       (u32)priv->base, (u32)priv->mdio, priv->arena_dma);
