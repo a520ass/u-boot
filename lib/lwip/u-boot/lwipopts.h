@@ -78,14 +78,13 @@
 #define MEM_SIZE                        (64 * 1024)
 
 #ifdef CONFIG_CMD_HTTPD
-#define MEMP_NUM_TCP_SEG                64
+#define MEMP_NUM_TCP_SEG                128
 #else
 #define MEMP_NUM_TCP_SEG                16
 #endif
 /* Each pool pbuf is PBUF_POOL_BUFSIZE (~1514) bytes and holds one received
- * frame.  Eight of them is one 12 KiB burst; the recovery page alone needs a
- * dozen round trips, so give the pool some slack. */
-#define PBUF_POOL_SIZE                  16
+ * frame.  The recovery page and fast retransmits need plenty of headroom. */
+#define PBUF_POOL_SIZE                  32
 
 /*
  * The browser recovery page needs the httpd application layer: POST support
@@ -174,10 +173,14 @@
 #define TCP_WND                         CONFIG_LWIP_TCP_WND
 #define LWIP_WND_SCALE                  1
 #define TCP_RCV_SCALE                   0x7
-/* 2*MSS leaves the httpd writing 2.9 KiB per wakeup, which turns an 18 KiB
- * page into a long series of tiny segments; 4*MSS keeps the copy buffer and
- * the window in step without pinning much of the heap above. */
-#define TCP_SND_BUF                     (4 * TCP_MSS)
+/* The browser recovery page is ~18 KiB.  U-Boot runs lwIP in NO_SYS polling
+ * mode without the tcp_fasttmr/tcp_slowtmr threads that grow cwnd on each
+ * ACK, so a large page cannot be paced out over many ACK rounds: the send
+ * window stalls after the first cwnd worth of segments and never recovers.
+ * Make the send buffer and the initial congestion window large enough to
+ * push the whole page in a single tcp_output() burst (13 segments ~= 19 KiB),
+ * removing the dependency on ACK-driven window growth. */
+#define TCP_SND_BUF                     (64 * TCP_MSS)
 #ifdef CONFIG_PROT_TCP_SACK_LWIP
 #define LWIP_TCP_SACK_OUT               1
 #endif

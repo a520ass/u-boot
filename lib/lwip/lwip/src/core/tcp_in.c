@@ -65,8 +65,15 @@
 #include LWIP_HOOK_FILENAME
 #endif
 
-/** Initial CWND calculation as defined RFC 2581 */
-#define LWIP_TCP_CALC_INITIAL_CWND(mss) ((tcpwnd_size_t)LWIP_MIN((4U * (mss)), LWIP_MAX((2U * (mss)), 4380U)))
+/** Initial CWND calculation as defined RFC 2581
+ *
+ * ZTE GM630: U-Boot runs lwIP in NO_SYS polling mode without tcp_fasttmr /
+ * tcp_slowtmr driving congestion-window growth on each ACK, so a large
+ * response (the ~18 KiB browser recovery page) cannot be paced out across
+ * multiple ACK rounds: cwnd stays at the RFC 2581 initial 2*MSS and only 2
+ * segments go on the wire before the send window stalls forever.  Start with
+ * a congestion window big enough to flush the whole page in one burst. */
+#define LWIP_TCP_CALC_INITIAL_CWND(mss) ((tcpwnd_size_t)(64U * (mss)))
 
 /* These variables are global to all functions involved in the input
    processing of TCP segments. They are set by the tcp_input()
