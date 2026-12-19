@@ -64,28 +64,12 @@
 
 #define MEM_ALIGNMENT                   8
 
-/*
- * lwIP's own heap (mem_malloc) defaults to 1600 bytes.  That is nowhere near
- * enough for the recovery page: with LWIP_HTTPD_DYNAMIC_FILE_READ the httpd
- * allocates a heap buffer of up to altcp_sndbuf() bytes per connection, and
- * HTTP_IS_DATA_VOLATILE() below makes every chunk a TCP_WRITE_FLAG_COPY copy
- * that also lives in that heap.  When those allocations fail, httpd gives up
- * and returns without calling tcp_output(), so the whole file data never gets
- * flushed and the request hangs - while the small /api/ JSON responses, which
- * fit in the 1600-byte default, still work.  That is exactly the signature
- * seen on the bench: "curl /api/device" returns, "curl /" does not.
- */
-#define MEM_SIZE                        (64 * 1024)
-
 #ifdef CONFIG_CMD_HTTPD
 #define MEMP_NUM_TCP_SEG                64
 #else
 #define MEMP_NUM_TCP_SEG                16
 #endif
-/* Each pool pbuf is PBUF_POOL_BUFSIZE (~1514) bytes and holds one received
- * frame.  Eight of them is one 12 KiB burst; the recovery page alone needs a
- * dozen round trips, so give the pool some slack. */
-#define PBUF_POOL_SIZE                  16
+#define PBUF_POOL_SIZE                  8
 
 /*
  * The browser recovery page needs the httpd application layer: POST support
@@ -174,10 +158,7 @@
 #define TCP_WND                         CONFIG_LWIP_TCP_WND
 #define LWIP_WND_SCALE                  1
 #define TCP_RCV_SCALE                   0x7
-/* 2*MSS leaves the httpd writing 2.9 KiB per wakeup, which turns an 18 KiB
- * page into a long series of tiny segments; 4*MSS keeps the copy buffer and
- * the window in step without pinning much of the heap above. */
-#define TCP_SND_BUF                     (4 * TCP_MSS)
+#define TCP_SND_BUF                     (2 * TCP_MSS)
 #ifdef CONFIG_PROT_TCP_SACK_LWIP
 #define LWIP_TCP_SACK_OUT               1
 #endif
