@@ -8,13 +8,18 @@
  * from the DT memory node.
  */
 
+#include <env.h>
 #include <init.h>
 #include <fdtdec.h>
+#include <malloc.h>
+#include <mtd.h>
 #include <stdio.h>
 #include <asm/global_data.h>
 #include <asm/io.h>
+#include <asm/unaligned.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
+#include <linux/err.h>
 
 DECLARE_GLOBAL_DATA_PTR;
 
@@ -202,4 +207,87 @@ void reset_cpu(void)
 	rst_puts("[RESET] still alive 500ms after CRM+WDT - HW reset not firing\n");
 	while (1)
 		;
+}
+
+/*
+ * The vendor boot chain accepts either NAND slot, and both carry the same
+ * layout: a 512-byte gen-B header with the uImage at 0x1e0.  A slot without
+ * the uImage magic is empty or half-written, so if neither slot has one there
+ * is nothing this board can boot on its own.
+ */
+#define SLOT_HEADER_LEN		0x200
+#define SLOT_UIMAGE_OFFSET	0x1e0
+#define SLOT_UIMAGE_MAGIC	0x27051956
+
+static bool slot_has_uimage(const char *part)
+{
+	struct mtd_info *mtd = get_mtd_device_nm(part);
+	size_t len = SLOT_HEADER_LEN;
+	u8 *buf;
+	bool found = false;
+	int ret;
+
+	if (IS_ERR(mtd))
+		return false;
+	buf = malloc(len);
+	if (!buf)
+		goto out;
+	ret = mtd_read(mtd, 0, len, &len, buf);
+	if (!ret && len > SLOT_UIMAGE_OFFSET + 4)
+		found = get_unaligned_be32(buf + SLOT_UIMAGE_OFFSET) ==
+			SLOT_UIMAGE_MAGIC;
+	free(buf);
+out:
+	put_mtd_device(mtd);
+	return found;
+}
+
+/*
+ * Optional recovery button.  This SoC has no GPIO driver in U-Boot, so the
+ * pin is read straight from the register the environment points at:
+ *
+ *   recovery_gpio_addr        absolute address of the pin's input register
+ *   recovery_gpio_bit         bit number in that register (0..31)
+ *   recovery_gpio_active_low  1 (default) when the button pulls the pin low
+ *
+ * Leaving recovery_gpio_addr unset keeps the feature off, so an address found
+ * later can be enabled with "setenv" + "saveenv" instead of a rebuild.
+ */
+static bool recovery_button_held(void)
+{
+	ulong addr = env_get_ulong("recovery_gpio_addr", 16, 0);
+	ulong bit = env_get_ulong("recovery_gpio_bit", 10, 32);
+	bool active_low = env_get_ulong("recovery_gpio_active_low", 10, 1);
+	u32 value;
+
+	if (!addr || bit > 31)
+		return false;
+	value = readl((void __iomem *)addr);
+
+	return active_low ? !(value & BIT(bit)) : !!(value & BIT(bit));
+}
+
+/*
+ * Decide whether autoboot may go straight to the system.  Setting
+ * recovery_forced (in RAM only, so it is re-evaluated on every boot) makes
+ * bootcmd skip boot_production and go to "run web_recovery" instead.
+ */
+int board_late_init(void)
+{
+	if (env_get("recovery_forced"))
+		return 0;
+
+	if (recovery_button_held()) {
+		puts("Recovery button held: starting web recovery.\n");
+		env_set("recovery_forced", "1");
+		return 0;
+	}
+
+	mtd_probe_devices();
+	if (!slot_has_uimage("kernel0") && !slot_has_uimage("kernel1")) {
+		puts("No uImage in kernel0/kernel1: starting web recovery.\n");
+		env_set("recovery_forced", "1");
+	}
+
+	return 0;
 }

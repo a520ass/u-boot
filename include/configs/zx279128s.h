@@ -64,7 +64,13 @@
 	"scriptaddr=0x46f00000\0" \
 	"fdt_addr_r=0x47000000\0" \
 	"ramdisk_addr_r=0x48000000\0" \
-	"bootkernel=bootm ${loadaddr} - ${fdtcontroladdr}\0"
+	"bootkernel=bootm ${loadaddr} - ${fdtcontroladdr}\0" \
+	/*\
+	 * Reached when bootcmd ran out of systems to try (no uImage in\
+	 * kernel0/kernel1, or boot_production failed).  Serves the recovery\
+	 * console over all GMAC ports with its own DHCP server.\
+	 */\
+	"web_recovery=echo No bootable system - starting web recovery.; httpd dhcp || httpd dhcp\0"
 
 /*
  * Default JFFS2 partition for the fsload/fsls/fsinfo commands.  Resolved by
