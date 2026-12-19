@@ -1206,17 +1206,6 @@ http_send_data_nonssi(struct altcp_pcb *pcb, struct http_state *hs)
     hs->left -= len;
   }
 
-  /* ZTE GM630: when the TCP send buffer is full (sndbuf == 0) but file data
-   * is still pending, tcp_write() returns 0 bytes with ERR_OK.  The data
-   * already queued in the TCP window then needs an explicit tcp_output() to
-   * actually go on the wire, otherwise the peer ACK that frees sndbuf never
-   * arrives and a large page (e.g. the 18 KiB recovery page) stalls forever.
-   * Returning 1 here makes http_poll()/http_sent() call altcp_output() even
-   * when this round wrote nothing. */
-  if ((err == ERR_OK) && (len == 0) && (hs->left > 0)) {
-    data_to_send = 1;
-  }
-
   return data_to_send;
 }
 
@@ -2487,12 +2476,7 @@ http_sent(void *arg, struct altcp_pcb *pcb, u16_t len)
 
   hs->retries = 0;
 
-  /* ZTE GM630: drive the rest of a large response on each ACK.  Without an
-   * explicit output here, only http_poll() (every 2s) would flush queued
-   * data, which is too slow and stalls pages larger than the send buffer. */
-  if (http_send(pcb, hs)) {
-    altcp_output(pcb);
-  }
+  http_send(pcb, hs);
 
   return ERR_OK;
 }
@@ -2619,12 +2603,7 @@ http_recv(void *arg, struct altcp_pcb *pcb, struct pbuf *p, err_t err)
 #endif /* LWIP_HTTPD_SUPPORT_POST */
         {
           LWIP_DEBUGF(HTTPD_DEBUG | LWIP_DBG_TRACE, ("http_recv: data %p len %"S32_F"\n", (const void *)hs->file, hs->left));
-          /* ZTE GM630: explicitly flush the first response chunk.  In the
-           * NO_SYS polling build the initial write may otherwise sit in the
-           * TCP unsent queue with no output until the next poll. */
-          if (http_send(pcb, hs)) {
-            altcp_output(pcb);
-          }
+          http_send(pcb, hs);
         }
       } else if (parsed == ERR_ARG) {
         /* @todo: close on ERR_USE? */

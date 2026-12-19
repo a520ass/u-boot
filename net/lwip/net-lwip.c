@@ -45,26 +45,37 @@ static err_t net_lwip_tx(struct netif *netif, struct pbuf *p)
 {
 	struct udevice *udev = netif->state;
 	void *pp = NULL;
+	u16_t len = p->tot_len;
 	int err;
 
 	if (CONFIG_IS_ENABLED(LWIP_DEBUG_RXTX)) {
-		printf("net_lwip_tx: %u bytes, udev %s\n", p->len, udev->name);
+		printf("net_lwip_tx: %u bytes, udev %s\n", len, udev->name);
 		print_hex_dump("net_lwip_tx: ", 0, 16, 1, p->payload, p->len,
 			       true);
 	}
 
-	if ((unsigned long)p->payload % PKTALIGN) {
+	/*
+	 * lwIP may hand us a pbuf chain, e.g. when a TCP segment is built from
+	 * a zero-copy header write plus a file-data pbuf (httpd sends dynamic
+	 * HTTP headers as PBUF_ROM and then the response body).  The driver
+	 * expects one contiguous frame, so linearize the whole chain instead
+	 * of sending only p->len bytes of the first pbuf.
+	 */
+	if (p->next || ((unsigned long)p->payload % PKTALIGN)) {
 		/*
 		 * Some net drivers have strict alignment requirements and may
 		 * fail or output invalid data if the packet is not aligned.
 		 */
-		pp = memalign(PKTALIGN, p->len);
+		pp = memalign(PKTALIGN, len);
 		if (!pp)
 			return ERR_ABRT;
-		memcpy(pp, p->payload, p->len);
+		if (p->len == len)
+			memcpy(pp, p->payload, len);
+		else
+			pbuf_copy_partial(p, pp, len, 0);
 	}
 
-	err = eth_get_ops(udev)->send(udev, pp ? pp : p->payload, p->len);
+	err = eth_get_ops(udev)->send(udev, pp ? pp : p->payload, len);
 	free(pp);
 	if (err) {
 		debug("send error %d\n", err);
