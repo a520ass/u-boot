@@ -806,45 +806,86 @@ static int board_data_find(const char *target,
 }
 
 /*
- * Partitions the browser page may write.
+ * The catalog is built from the device tree, so the page always shows every
+ * region the flash actually has instead of a hard-coded subset of labels.
  *
- * "u-boot" is deliberately absent: a truncated or wrong upload there leaves
- * nothing to boot from and the page has no path back.  "others" is absent too
- * because the environment lives at its tail (0x47e0000).
+ * Reading a region back is always safe, so every partition is listed for
+ * backup.  Writing is not: a truncated or wrong upload to "u-boot" leaves
+ * nothing to boot from and the page has no path back, and "others" carries the
+ * environment at its tail (0x47e0000), which a block write there would erase
+ * along with the rest of the partition.  Both stay backup-only.
  *
  * Order matters twice over: the page preselects the first entry, and kernel1
  * is the spare slot, so a bad image still leaves kernel0 bootable.
  */
-static const char *const httpd_targets[] = {
+static const char *const httpd_first_targets[] = {
 	"kernel1",
 	"kernel0",
-	"ubi_data",
-	"usercfg",
 	NULL,
 };
+
+static const char *const httpd_backup_only[] = {
+	"u-boot",
+	"others",
+	NULL,
+};
+
+static bool httpd_target_writable(const char *name)
+{
+	int i;
+
+	for (i = 0; httpd_backup_only[i]; i++)
+		if (!strcmp(name, httpd_backup_only[i]))
+			return false;
+
+	return true;
+}
+
+static void catalog_add(struct http_json *j, struct mtd_info *mtd, bool whole,
+			bool *comma)
+{
+	if (*comma)
+		json_printf(j, ",");
+	*comma = true;
+	json_printf(j, "{\"kind\":\"mtd\",\"name\":");
+	json_string(j, mtd->name);
+	json_printf(j, ",\"size\":%llu,\"whole\":%s,\"writable\":%s}",
+		    (unsigned long long)mtd->size, whole ? "true" : "false",
+		    !whole && httpd_target_writable(mtd->name) ? "true" : "false");
+}
 
 static void build_storage_catalog(void)
 {
 	struct http_json j = { catalog_buf, sizeof(catalog_buf), 0, false };
 	struct mtd_info *mtd;
 	bool comma = false;
-	int t;
+	int i;
 
 	mtd_probe_devices();
 
 	json_printf(&j, "{\"targets\":[");
-	for (t = 0; httpd_targets[t]; t++) {
-		mtd = get_mtd_device_nm(httpd_targets[t]);
+	/* Boot slots first: the page preselects the first entry when writing. */
+	for (i = 0; httpd_first_targets[i]; i++) {
+		mtd = get_mtd_device_nm(httpd_first_targets[i]);
 		if (IS_ERR(mtd))
 			continue;
-		if (comma)
-			json_printf(&j, ",");
-		comma = true;
-		json_printf(&j, "{\"kind\":\"mtd\",\"name\":");
-		json_string(&j, mtd->name);
-		json_printf(&j, ",\"size\":%llu,\"whole\":%s}",
-			    (unsigned long long)mtd->size,
-			    mtd_is_partition(mtd) ? "false" : "true");
+		catalog_add(&j, mtd, false, &comma);
+		put_mtd_device(mtd);
+	}
+	mtd_for_each_device(mtd) {
+		if (!mtd_is_partition(mtd))
+			continue;
+		for (i = 0; httpd_first_targets[i]; i++)
+			if (!strcmp(mtd->name, httpd_first_targets[i]))
+				break;
+		if (httpd_first_targets[i])
+			continue;
+		catalog_add(&j, mtd, false, &comma);
+	}
+	/* The raw chip comes last: it is only ever useful as a full dump. */
+	mtd = whole_flash_mtd();
+	if (!IS_ERR(mtd)) {
+		catalog_add(&j, mtd, true, &comma);
 		put_mtd_device(mtd);
 	}
 	json_printf(&j, "]}");
@@ -1130,6 +1171,7 @@ static int run_storage_job(void)
 	void *buffer;
 	size_t used_bytes;
 	size_t reserved_bytes;
+	size_t write_size;
 	u32 expected_crc;
 	u32 actual_crc;
 	int ret;
@@ -1200,7 +1242,7 @@ static int run_storage_job(void)
 		ret = CMD_RET_FAILURE;
 		goto out_put_mtd;
 	}
-	if (mtd_uses_pages(mtd) &&
+	if (request.operation == HTTP_STORAGE_OP_READ && mtd_uses_pages(mtd) &&
 	    ((request.offset % mtd->writesize) ||
 	     (request.size % mtd->writesize))) {
 		printf("NAND ranges use 0x%x-byte page alignment.\n",
@@ -1221,25 +1263,48 @@ static int run_storage_job(void)
 		goto out_put_mtd;
 	}
 
-	buffer = map_sysmem(load_addr, request.size);
-	if (request.offset % mtd->erasesize || request.size % mtd->erasesize) {
-		puts("MTD writes require an eraseblock-aligned image and offset.\n");
+	/*
+	 * NAND can only be erased one whole eraseblock at a time, but callers
+	 * upload plain files (a uImage is not 128 KiB aligned).  Pad the image
+	 * to the next eraseblock with 0xff - the erased value - so the tail of
+	 * the last block stays blank instead of making the write impossible.
+	 */
+	write_size = round_up(request.size, mtd->erasesize);
+	if (request.offset % mtd->erasesize) {
+		puts("MTD writes require an eraseblock-aligned offset.\n");
 		ret = -EINVAL;
-		goto out_unmap;
+		goto out_put_mtd;
 	}
+	if (write_size < request.size ||
+	    write_size > mtd->size - request.offset) {
+		printf("Image of %zu bytes does not fit in MTD '%s' (%zu bytes left).\n",
+		       request.size, request.target,
+		       (size_t)(mtd->size - request.offset));
+		ret = -ENOSPC;
+		goto out_put_mtd;
+	}
+	if (!upload_region_valid(load_addr, write_size)) {
+		puts("Padded image exceeds the upload buffer.\n");
+		ret = -ENOSPC;
+		goto out_put_mtd;
+	}
+
+	buffer = map_sysmem(load_addr, write_size);
+	if (write_size > request.size)
+		memset(buffer + request.size, 0xff, write_size - request.size);
 	phase = "erase";
-	ret = storage_mtd_erase(mtd, request.offset, request.size);
+	ret = storage_mtd_erase(mtd, request.offset, write_size);
 	if (ret)
 		goto out_unmap;
 	phase = "write";
-	expected_crc = crc32_wd(0, buffer, request.size, CHUNKSZ_CRC32);
+	expected_crc = crc32_wd(0, buffer, write_size, CHUNKSZ_CRC32);
 	ret = storage_mtd_transfer(mtd, request.offset, buffer,
-				   request.size, false);
+				   write_size, false);
 	if (!ret)
 		ret = storage_mtd_transfer(mtd, request.offset, buffer,
-					   request.size, true);
+					   write_size, true);
 	if (!ret) {
-		actual_crc = crc32_wd(0, buffer, request.size, CHUNKSZ_CRC32);
+		actual_crc = crc32_wd(0, buffer, write_size, CHUNKSZ_CRC32);
 		if (actual_crc != expected_crc) {
 			printf("MTD readback CRC mismatch: %08x != %08x.\n",
 			       actual_crc, expected_crc);
@@ -1248,7 +1313,7 @@ static int run_storage_job(void)
 	}
 	if (!ret)
 		printf("Wrote and verified %zu bytes in MTD '%s' at 0x%llx (CRC %08x).\n",
-		       request.size, request.target, request.offset, actual_crc);
+		       write_size, request.target, request.offset, actual_crc);
 out_unmap:
 	unmap_sysmem(buffer);
 
