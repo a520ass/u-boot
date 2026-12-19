@@ -42,10 +42,13 @@ DECLARE_GLOBAL_DATA_PTR;
 #define HTTPD_STORAGE_NAME_LEN	128
 #define HTTPD_OUTPUT_LEN	(64 * 1024)
 #define HTTPD_ACTION_LEN	32
-#define HTTPD_UBI_PART		"ubi"
+#define HTTPD_UBI_PART		"ubi_data"
+#define HTTPD_ROOTFS_VOLUME	"rootfs"
 #define HTTPD_FIRMWARE_VOLUME	"fit"
 #define HTTPD_DATA_VOLUME	"rootfs_data"
 #define HTTPD_STAGING_VOLUME	"fit.new"
+#define HTTPD_SYSUPGRADE_KERNEL_PART	"kernel1"
+#define HTTPD_ROOTFS_MIN_SIZE	(16 * 1024 * 1024)
 #define HTTPD_RECOVERY_LAYOUT	"airoha,an758x-recovery-layout"
 #define HTTPD_BOARD_DATA_MAX	4
 #define HTTPD_DOWNLOAD_SEGMENT	(4 * 1024 * 1024)
@@ -70,6 +73,7 @@ enum http_job_kind {
 	HTTP_JOB_BOARD_DATA,
 	HTTP_JOB_FLASH_ALL,
 	HTTP_JOB_NAND_SCRUB,
+	HTTP_JOB_SYSUPGRADE,
 };
 
 enum http_storage_kind {
@@ -749,7 +753,17 @@ static ofnode recovery_layout_node(void)
 
 static bool recovery_layout_present(void)
 {
-	return ofnode_valid(recovery_layout_node());
+	struct mtd_info *mtd;
+	bool present;
+
+	/* GM630: the system lives in the UBI container on "ubi_data". */
+	mtd_probe_devices();
+	mtd = get_mtd_device_nm(HTTPD_UBI_PART);
+	present = !IS_ERR(mtd);
+	if (present)
+		put_mtd_device(mtd);
+
+	return present;
 }
 
 static int board_data_config(unsigned int index,
@@ -908,7 +922,7 @@ static int parse_task(void)
 		return -EBUSY;
 	memset(&storage_request, 0, sizeof(storage_request));
 	if (!strcmp(op, "flash") || !strcmp(op, "flash-all") ||
-	    !strcmp(op, "write") ||
+	    !strcmp(op, "write") || !strcmp(op, "sysupgrade") ||
 	    !strcmp(op, "boot-upload") || !strcmp(op, "flash-bl2") ||
 	    !strcmp(op, "flash-uboot") || !strcmp(op, "flash-board-data")) {
 		if (!buffer_size || id != upload_id)
@@ -920,6 +934,10 @@ static int parse_task(void)
 	}
 	if (!strcmp(op, "flash")) {
 		job_kind = HTTP_JOB_FIRMWARE;
+	} else if (!strcmp(op, "sysupgrade")) {
+		if (!recovery_layout_present())
+			return -EINVAL;
+		job_kind = HTTP_JOB_SYSUPGRADE;
 	} else if (!strcmp(op, "flash-all")) {
 		if (!flash_all_upload_ready ||
 		    buffer_addr != flash_all_alloc_addr ||
@@ -1645,38 +1663,26 @@ static int run_firmware_update(void)
 	return CMD_RET_SUCCESS;
 }
 
-static int create_recovery_layout(void)
+/*
+ * GM630 keeps the kernel in the kernel1 MTD slot and the system in a UBI
+ * container on "ubi_data": "rootfs" holds the squashfs, "rootfs_data" is the
+ * overlay that takes whatever space is left (the same pair OpenWrt's
+ * nand_upgrade_prepare_ubi() creates).  A bare rebuild therefore produces an
+ * empty "rootfs" that only becomes bootable once a system image is written.
+ */
+static int create_recovery_layout(size_t rootfs_bytes)
 {
-	struct http_storage_request board_data;
-	unsigned int index;
 	int ret;
 
-	ret = ubi_volume_create("fip", 0x100000, false);
-	if (ret)
-		return ret;
-	ret = ubi_volume_create("ubootenv", 0x1f000, true);
-	if (ret)
-		return ret;
-	ret = ubi_volume_create("ubootenv2", 0x1f000, true);
+	ret = ubi_volume_create(HTTPD_ROOTFS_VOLUME, rootfs_bytes, true);
 	if (ret)
 		return ret;
 
-	for (index = 0; index < HTTPD_BOARD_DATA_MAX; index++) {
-		ret = board_data_config(index, &board_data);
-		if (ret == -ENOENT)
-			return 0;
-		if (ret)
-			return ret;
-		ret = ubi_volume_create(board_data.target, board_data.size,
-					board_data.dynamic);
-		if (ret)
-			return ret;
-	}
-
-	return 0;
+	/* A zero size reserves every remaining PEB, like "ubimkvol -m". */
+	return ubi_volume_create(HTTPD_DATA_VOLUME, 0, true);
 }
 
-static int run_ubi_rebuild(void)
+static int run_ubi_rebuild_for(size_t rootfs_bytes)
 {
 	const char *part = HTTPD_UBI_PART;
 	struct mtd_info *mtd;
@@ -1708,13 +1714,18 @@ static int run_ubi_rebuild(void)
 	phase = "create";
 	ret = ubi_part((char *)part, NULL);
 	if (!ret)
-		ret = create_recovery_layout();
+		ret = create_recovery_layout(rootfs_bytes);
 out:
 	if (ret)
 		printf("UBI rebuild failed during %s (%d).\n", phase, ret);
 	else
-		puts("UBI rebuilt with empty base volumes. Write FIP, board data and system firmware before reboot.\n");
+		puts("UBI rebuilt: empty 'rootfs' and 'rootfs_data' volumes. Write a system image before reboot.\n");
 	return ret;
+}
+
+static int run_ubi_rebuild(void)
+{
+	return run_ubi_rebuild_for(HTTPD_ROOTFS_MIN_SIZE);
 }
 
 static int run_nand_scrub(void)
@@ -1776,6 +1787,211 @@ static int run_board_data_update(void)
 	return run_storage_job();
 }
 
+/*
+ * OpenWrt sysupgrade, mirroring target/linux/sanechips/base-files/lib/upgrade/
+ * platform.sh for this board:
+ *
+ *   - the sysupgrade tar carries sysupgrade-<board>/kernel and .../root
+ *   - "kernel" is a ZTE gen-B slot header with the uImage at 0x1e0 behind it
+ *     and is written verbatim into the kernel1 MTD slot
+ *   - "root" is a squashfs and goes into the "rootfs" volume of a freshly
+ *     formatted UBI container on "ubi_data"
+ *
+ * Both payloads are handled in place inside the upload buffer.  The rootfs is
+ * written and verified first, and only then is the kernel area padded to an
+ * eraseblock boundary - that padding may run into the tar's next member, which
+ * is why nothing may read the tar after the kernel write starts.
+ */
+struct sysupgrade_image {
+	size_t kernel_offset;
+	size_t kernel_size;
+	size_t root_offset;
+	size_t root_size;
+};
+
+static unsigned long tar_octal(const u8 *field, size_t len)
+{
+	unsigned long value = 0;
+	size_t i;
+
+	for (i = 0; i < len && field[i] && !isspace(field[i]); i++) {
+		if (field[i] < '0' || field[i] > '7')
+			return ULONG_MAX;
+		value = (value << 3) + (field[i] - '0');
+	}
+
+	return value;
+}
+
+/* Locate "sysupgrade-<board>/<member>" in an uncompressed sysupgrade tar. */
+static bool tar_find_member(const u8 *tar, size_t length, const char *member,
+			    size_t *offset, size_t *size)
+{
+	size_t want = strlen(member);
+	size_t pos = 0;
+
+	while (pos + 512 <= length) {
+		const char *name = (const char *)tar + pos;
+		size_t have = strnlen(name, 100);
+		unsigned long field;
+
+		if (!have)
+			break;		/* end-of-archive marker */
+
+		field = tar_octal(tar + pos + 124, 12);
+		if (field == ULONG_MAX ||
+		    field > length - pos - 512 ||
+		    round_up(field, 512) > length - pos - 512)
+			break;
+
+		if (have > want + 1 && !strncmp(name, "sysupgrade-", 11) &&
+		    name[have - want - 1] == '/' &&
+		    !strcmp(name + have - want, member)) {
+			*offset = pos + 512;
+			*size = field;
+			return true;
+		}
+
+		pos += 512 + round_up(field, 512);
+	}
+
+	return false;
+}
+
+static int run_sysupgrade(void)
+{
+	/* 16-byte marker in front of every ZTE gen-B slot image. */
+	static const u8 gen_b_marker[16] = {
+		0x99, 0x99, 0x99, 0x99, 0x44, 0x44, 0x44, 0x44,
+		0x55, 0x55, 0x55, 0x55, 0xaa, 0xaa, 0xaa, 0xaa,
+	};
+	struct sysupgrade_image image;
+	struct mtd_info *mtd;
+	u8 *tar, *kernel, *root;
+	size_t padded, rootfs_bytes;
+	u32 expected, actual;
+	int ret = -EINVAL;
+
+	if (!CONFIG_IS_ENABLED(CMD_UBI))
+		return CMD_RET_FAILURE;
+	if (!upload_region_valid(buffer_addr, buffer_size))
+		return CMD_RET_FAILURE;
+
+	tar = map_sysmem(buffer_addr, buffer_size);
+	if (!tar_find_member(tar, buffer_size, "kernel",
+			     &image.kernel_offset, &image.kernel_size) ||
+	    !tar_find_member(tar, buffer_size, "root",
+			     &image.root_offset, &image.root_size)) {
+		puts("Expected a sysupgrade tar holding sysupgrade-*/kernel and sysupgrade-*/root.\n");
+		goto out_unmap;
+	}
+
+	kernel = tar + image.kernel_offset;
+	root = tar + image.root_offset;
+
+	if (image.kernel_size < 0x1e0 + 4 ||
+	    memcmp(kernel, gen_b_marker, sizeof(gen_b_marker)) ||
+	    get_unaligned_be32(kernel + 0x1e0) != 0x27051956) {
+		puts("Kernel is not a ZTE gen-B slot image with a uImage behind its header.\n");
+		goto out_unmap;
+	}
+	if (image.root_size < 4 ||
+	    (memcmp(root, "hsqs", 4) && memcmp(root, "sqsh", 4))) {
+		puts("Root filesystem is not squashfs.\n");
+		goto out_unmap;
+	}
+	printf("Sysupgrade image: kernel %zu bytes, rootfs %zu bytes.\n",
+	       image.kernel_size, image.root_size);
+
+	/* Size rootfs to this image (plus a spare eraseblock) before attaching. */
+	rootfs_bytes = round_up(image.root_size, SZ_128K) + SZ_1M;
+	if (rootfs_bytes < HTTPD_ROOTFS_MIN_SIZE)
+		rootfs_bytes = HTTPD_ROOTFS_MIN_SIZE;
+	/* A fresh container makes the volume sizes match this image exactly. */
+	ret = run_ubi_rebuild_for(rootfs_bytes);
+	if (ret)
+		goto out_unmap;
+
+	expected = crc32_wd(0, root, image.root_size, CHUNKSZ_CRC32);
+	phase = "write";
+	ret = ubi_volume_write((char *)HTTPD_ROOTFS_VOLUME, root, 0,
+			       image.root_size);
+	if (ret) {
+		printf("rootfs write to UBI volume '%s' failed (%d).\n",
+		       HTTPD_ROOTFS_VOLUME, ret);
+		goto out_unmap;
+	}
+	phase = "verify";
+	/* The tar member is expendable now: read back over it to compare CRCs. */
+	ret = ubi_volume_read((char *)HTTPD_ROOTFS_VOLUME, (char *)root, 0,
+			      image.root_size);
+	if (ret) {
+		printf("rootfs readback failed (%d).\n", ret);
+		goto out_unmap;
+	}
+	actual = crc32_wd(0, root, image.root_size, CHUNKSZ_CRC32);
+	if (actual != expected) {
+		printf("rootfs readback CRC mismatch: %08x != %08x.\n",
+		       actual, expected);
+		ret = -EIO;
+		goto out_unmap;
+	}
+
+	mtd_probe_devices();
+	mtd = get_mtd_device_nm(HTTPD_SYSUPGRADE_KERNEL_PART);
+	if (IS_ERR(mtd)) {
+		printf("MTD partition '%s' was not found.\n",
+		       HTTPD_SYSUPGRADE_KERNEL_PART);
+		ret = PTR_ERR(mtd);
+		goto out_unmap;
+	}
+	padded = round_up(image.kernel_size, mtd->erasesize);
+	if (padded < image.kernel_size || padded > buffer_size - image.kernel_offset ||
+	    padded > mtd->size) {
+		printf("Kernel of %zu bytes does not fit in '%s' (%llu bytes).\n",
+		       image.kernel_size, HTTPD_SYSUPGRADE_KERNEL_PART,
+		       (unsigned long long)mtd->size);
+		put_mtd_device(mtd);
+		ret = -ENOSPC;
+		goto out_unmap;
+	}
+	memset(kernel + image.kernel_size, 0xff, padded - image.kernel_size);
+	expected = crc32_wd(0, kernel, padded, CHUNKSZ_CRC32);
+	phase = "erase";
+	ret = storage_mtd_erase(mtd, 0, padded);
+	if (!ret) {
+		phase = "write";
+		ret = storage_mtd_transfer(mtd, 0, kernel, padded, false);
+	}
+	if (!ret) {
+		phase = "verify";
+		ret = storage_mtd_transfer(mtd, 0, kernel, padded, true);
+	}
+	if (ret) {
+		printf("Kernel write to '%s' failed (%d).\n",
+		       HTTPD_SYSUPGRADE_KERNEL_PART, ret);
+		put_mtd_device(mtd);
+		goto out_unmap;
+	}
+	actual = crc32_wd(0, kernel, padded, CHUNKSZ_CRC32);
+	if (actual != expected) {
+		printf("Kernel readback CRC mismatch: %08x != %08x.\n",
+		       actual, expected);
+		put_mtd_device(mtd);
+		ret = -EIO;
+		goto out_unmap;
+	}
+	put_mtd_device(mtd);
+
+	printf("System written: %zu bytes kernel -> %s, %zu bytes squashfs -> ubi0:%s.\n",
+	       image.kernel_size, HTTPD_SYSUPGRADE_KERNEL_PART,
+	       image.root_size, HTTPD_ROOTFS_VOLUME);
+	ret = 0;
+out_unmap:
+	unmap_sysmem(tar);
+	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
 static int run_action(void);
 
 static int run_captured_job(void)
@@ -1826,6 +2042,9 @@ static int run_captured_job(void)
 		break;
 	case HTTP_JOB_NAND_SCRUB:
 		ret = run_nand_scrub();
+		break;
+	case HTTP_JOB_SYSUPGRADE:
+		ret = run_sysupgrade();
 		break;
 	case HTTP_JOB_STORAGE:
 		ret = run_storage_job();
