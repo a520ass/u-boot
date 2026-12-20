@@ -32,6 +32,8 @@
 #define ZX_LSP0_GPIO_GATE	0x1c
 #define ZX_LSP0_GPIO_PCLK	BIT(0)
 
+#define ZX_GPIO_LINES_PER_BANK	16
+
 struct zx_gpio_priv {
 	void __iomem *base;
 };
@@ -88,6 +90,7 @@ static int zx_gpio_get_function(struct udevice *dev, unsigned int offset)
 
 static int zx_gpio_probe(struct udevice *dev)
 {
+	struct gpio_dev_priv *uc_priv = dev_get_uclass_priv(dev);
 	struct zx_gpio_priv *priv = dev_get_priv(dev);
 
 	priv->base = dev_read_addr_ptr(dev);
@@ -98,6 +101,13 @@ static int zx_gpio_probe(struct udevice *dev)
 		     ZX_LSP0_GPIO_PCLK);
 	/* Let the register block settle before the first read. */
 	udelay(10);
+
+	/*
+	 * gpio_xlate_offs_flags() rejects any line >= gpio_count, so a bank
+	 * that leaves this at zero cannot resolve a single devicetree GPIO.
+	 */
+	uc_priv->gpio_count = ZX_GPIO_LINES_PER_BANK;
+	uc_priv->bank_name = "GPIO";
 
 	return 0;
 }
