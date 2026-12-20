@@ -8,6 +8,8 @@
  * from the DT memory node.
  */
 
+#include <button.h>
+#include <dm.h>
 #include <env.h>
 #include <init.h>
 #include <fdtdec.h>
@@ -243,28 +245,21 @@ out:
 }
 
 /*
- * Optional recovery button.  This SoC has no GPIO driver in U-Boot, so the
- * pin is read straight from the register the environment points at:
- *
- *   recovery_gpio_addr        absolute address of the pin's input register
- *   recovery_gpio_bit         bit number in that register (0..31)
- *   recovery_gpio_active_low  1 (default) when the button pulls the pin low
- *
- * Leaving recovery_gpio_addr unset keeps the feature off, so an address found
- * later can be enabled with "setenv" + "saveenv" instead of a rebuild.
+ * The front-panel reset button, described by the "keys" node in the device
+ * tree (gpio-keys-polled, gpio1 line 0, active low).  button-gpio already
+ * applies the active-low polarity, so a held button reads as BUTTON_ON.
+ * A missing node or driver simply reports "not pressed".
  */
 static bool recovery_button_held(void)
 {
-	ulong addr = env_get_ulong("recovery_gpio_addr", 16, 0);
-	ulong bit = env_get_ulong("recovery_gpio_bit", 10, 32);
-	bool active_low = env_get_ulong("recovery_gpio_active_low", 10, 1);
-	u32 value;
+	struct udevice *dev;
+	int ret;
 
-	if (!addr || bit > 31)
+	ret = button_get_by_label("reset", &dev);
+	if (ret)
 		return false;
-	value = readl((void __iomem *)addr);
 
-	return active_low ? !(value & BIT(bit)) : !!(value & BIT(bit));
+	return button_get_state(dev) == BUTTON_ON;
 }
 
 /*

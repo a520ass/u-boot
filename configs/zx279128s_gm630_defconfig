@@ -39,6 +39,11 @@ CONFIG_BOOTDELAY=3
 CONFIG_USE_BOOTCOMMAND=y
 CONFIG_BOOTCOMMAND="if test x${recovery_forced} = x1; then run web_recovery; fi; if test x${boot_production} != x; then run boot_production; fi; run web_recovery"
 CONFIG_BOARD_LATE_INIT=y
+CONFIG_DM_GPIO=y
+CONFIG_ZX279128S_GPIO=y
+CONFIG_BUTTON=y
+CONFIG_BUTTON_GPIO=y
+CONFIG_CMD_BUTTON=y
 CONFIG_USE_BOOTARGS=y
 CONFIG_BOOTARGS="console=ttyAMA0,115200n8 earlycon=zteuart,0x94404000"
 

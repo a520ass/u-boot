@@ -16,6 +16,9 @@
 
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+
 / {
 	model = "ZTE ZXHN GM630";
 	compatible = "zte,zxhn-gm630", "zte,zx279128s";
@@ -242,6 +245,93 @@
 			phy13: ethernet-phy@d {
 				reg = <13>;
 			};
+		};
+
+		/* ZTE ZX279128S GPIO: six banks of 16 lines, one 0x40 register
+		 * block each at 0x94407000 + bank * 0x40.  Per bank:
+		 *   0x00 dir (1 = output), 0x14 data, 0x18 set, 0x1c clear.
+		 * Flat GPIO = bank * 16 + pin, so the reset button on flat
+		 * GPIO 16 is line 0 of gpio1.  The driver opens the bank's
+		 * register clock gate (LSP0 CRM + 0x1c, bit 0) in probe. */
+		gpio0: gpio@94407000 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407000 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio1: gpio@94407040 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407040 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio2: gpio@94407080 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407080 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio3: gpio@944070c0 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x944070c0 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio4: gpio@94407100 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407100 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio5: gpio@94407140 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407140 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+	};
+
+	/*
+	 * Front-panel buttons, all active low and all pulled up on the board.
+	 * U-Boot has no input daemon, so button-gpio samples them on demand:
+	 * board_late_init() asks for "reset" and drops into the web recovery
+	 * console while it is held.  poll-interval and debounce-interval are
+	 * Linux-only hints and are ignored here.
+	 */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <50>;
+
+		key-reset {
+			label = "reset";
+			gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;	/* flat GPIO 16 */
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		key-wps {
+			label = "wps";
+			gpios = <&gpio1 1 GPIO_ACTIVE_LOW>;	/* flat GPIO 17 */
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+
+		key-wlan {
+			label = "wlan";
+			gpios = <&gpio1 15 GPIO_ACTIVE_LOW>;	/* flat GPIO 31 */
+			linux,code = <KEY_RFKILL>;
+			debounce-interval = <60>;
 		};
 	};
 };
