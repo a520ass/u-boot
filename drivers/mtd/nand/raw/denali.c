@@ -8,6 +8,7 @@
 #include <dm.h>
 #include <malloc.h>
 #include <nand.h>
+#include <stdio.h>
 #include <asm/cache.h>
 #include <asm/dma-mapping.h>
 #include <dm/device_compat.h>
@@ -1085,6 +1086,31 @@ static void denali_hw_init(struct denali_nand_info *denali)
 		denali->oob_skip_bytes = ioread32(denali->reg +
 						  SPARE_AREA_SKIP_BYTES);
 
+	/* Print the ECC geometry left behind by the previous bootloader before
+	 * reprogramming anything.  This is DIAGNOSTICS ONLY - it is not used to
+	 * select the geometry, and must not be: on this IP CFG_DATA_BLOCK_SIZE
+	 * reads back 0 (the 512B step is hardwired, there is no such register),
+	 * ECC_CORRECTION.ERASE_THRESHOLD reads back inconsistently, and the
+	 * loader may leave ECC_ENABLE clear.  Geometry selection lives in
+	 * denali_ecc_setup() and comes from the flash ID / DT instead. */
+	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
+		u32 ecc_en = ioread32(denali->reg + ECC_ENABLE);
+		u32 ecc_corr = ioread32(denali->reg + ECC_CORRECTION);
+
+		printf("Denali: bootloader ECC snapshot: ecc_en=%u strength=%u threshold=%u step=%u main=%u spare=%u\n",
+		       !!(ecc_en & ECC_ENABLE__FLAG),
+		       (unsigned int)FIELD_GET(ECC_CORRECTION__VALUE, ecc_corr),
+		       (unsigned int)FIELD_GET(ECC_CORRECTION__ERASE_THRESHOLD,
+					       ecc_corr),
+		       ioread32(denali->reg + CFG_DATA_BLOCK_SIZE),
+		       (unsigned int)FIELD_GET(DEVICE_MAIN_AREA_SIZE__VALUE,
+					       ioread32(denali->reg +
+							DEVICE_MAIN_AREA_SIZE)),
+		       (unsigned int)FIELD_GET(DEVICE_SPARE_AREA_SIZE__VALUE,
+					       ioread32(denali->reg +
+							DEVICE_SPARE_AREA_SIZE)));
+	}
+
 	denali_detect_max_banks(denali);
 	iowrite32(0x0F, denali->reg + RB_PIN_ENABLED);
 	iowrite32(CHIP_EN_DONT_CARE__FLAG, denali->reg + CHIP_ENABLE_DONT_CARE);
@@ -1105,6 +1131,99 @@ static int denali_ecc_setup(struct mtd_info *mtd, struct nand_chip *chip,
 {
 	int oobavail = mtd->oobsize - denali->oob_skip_bytes;
 	int ret;
+
+	/*
+	 * ZTE: flash was written by the OEM bootloader with a fixed geometry.
+	 * GM630 measured (OEM kernel dmesg: "chosen ECC settings: step=512,
+	 * strength=4, bytes=8", page 2048+64, and everything reads fine with
+	 * it) -> default to 512B/4-bit unless DT overrides.  The bootloader
+	 * register snapshot printed by denali_hw_init() is diagnostics only;
+	 * the ECC_CORRECTION register reads back inconsistently on this IP,
+	 * so it is not trusted for geometry selection.
+	 */
+	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
+		int forced = 0;
+
+		/*
+		 * A wrong spare area size is exactly as fatal as a wrong
+		 * strength: DEVICE_SPARE_AREA_SIZE decides where the
+		 * controller puts the ECC bytes, so a bogus OOB makes every
+		 * single page fail with -EBADMSG - a symptom that reads like
+		 * flash corruption and is easily missed behind one WARNING
+		 * line.  OEM layout is 2048+64.  Unless the board asked for a
+		 * specific geometry (which implies it knows its own OOB), bail
+		 * out here instead of programming a layout that cannot work.
+		 */
+		if (mtd->oobsize != 64) {
+			if (chip->ecc.size && chip->ecc.strength) {
+				printf("Denali: WARNING OOB=%u (OEM layout is 2048+64), honouring the explicitly requested ECC geometry\n",
+				       mtd->oobsize);
+			} else {
+				printf("Denali: OOB=%u does not match the OEM 2048+64 layout; refusing to program DEVICE_SPARE_AREA_SIZE=%u. Add nand-ecc-strength/-step to the DT node to override.\n",
+				       mtd->oobsize, mtd->oobsize);
+				return -EINVAL;
+			}
+		}
+
+		if (!chip->ecc.size && !chip->ecc.strength) {
+			/*
+			 * The board's FMND2G08U3D (f8 da 90) is described in
+			 * nand_ids.c, so the geometry and the ECC requirement
+			 * (4-bit/512B, as advertised by the chip's 5th ID byte)
+			 * are already known here.  Re-assert the 4-bit/512B
+			 * requirement explicitly: the UBI and BBT content on
+			 * this board was written by the OEM loader with that
+			 * geometry, so a later ONFI parameter page ("max
+			 * capability", typically 8-bit) or a fork that widens
+			 * the nand_ids entry must not silently change it - the
+			 * symptom would look like flash corruption.
+			 */
+			printf("Denali: flash ID %02x %02x %02x %02x %02x %02x %02x %02x\n",
+			       chip->id.data[0], chip->id.data[1],
+			       chip->id.data[2], chip->id.data[3],
+			       chip->id.data[4], chip->id.data[5],
+			       chip->id.data[6], chip->id.data[7]);
+
+			if (chip->id.data[0] == 0xf8 && chip->id.data[1] == 0xda) {
+				chip->ecc_step_ds = 512;
+				chip->ecc_strength_ds = 4;
+			}
+
+			/*
+			 * Priority 2: geometry the flash reports about itself
+			 * (a nand_ids[] full-ID entry carrying NAND_ECC_INFO,
+			 * or the ONFI/JEDEC parameter page).  This is what lets
+			 * a board with a different chip work without touching
+			 * the driver.
+			 */
+			if (chip->ecc_step_ds && chip->ecc_strength_ds &&
+			    !nand_match_ecc_req(chip, denali->ecc_caps,
+						oobavail)) {
+				printf("Denali: ECC from flash ID: %d-bit/%dB (was %d-bit/%dB requested)\n",
+				       chip->ecc.strength, chip->ecc.size,
+				       chip->ecc_strength_ds, chip->ecc_step_ds);
+				return 0;
+			}
+
+			/* Priority 3: measured default for this board. */
+			chip->ecc.size = 512;
+			chip->ecc.strength = 4;
+			forced = 1;
+			printf("Denali: using OEM 4-bit/512B ECC geometry (measured on GM630)\n");
+		}
+		if (chip->ecc.size && chip->ecc.strength) {
+			ret = nand_check_ecc_caps(chip, denali->ecc_caps,
+						  oobavail);
+			if (!ret || !forced)
+				return ret;
+			/* Only the built-in default may be dropped again; an
+			 * explicit DT request must fail loudly instead. */
+			printf("Denali: OEM 4-bit/512B rejected (%d), falling back to auto\n",
+			       ret);
+			chip->ecc.size = 0;
+			chip->ecc.strength = 0;
+		}
+	}
 
 	/*
 	 * If .size and .strength are already set (usually by DT),
@@ -1270,7 +1389,8 @@ int denali_init(struct denali_nand_info *denali)
 	if (ret)
 		return ret;
 
-	if (ioread32(denali->reg + FEATURES) & FEATURES__DMA)
+	if ((ioread32(denali->reg + FEATURES) & FEATURES__DMA) &&
+	    !(denali->caps & DENALI_CAP_NO_DMA))
 		denali->dma_avail = 1;
 
 	if (denali->dma_avail) {
@@ -1284,8 +1404,18 @@ int denali_init(struct denali_nand_info *denali)
 	}
 
 	chip->options |= NAND_USE_BOUNCE_BUFFER;
-	chip->bbt_options |= NAND_BBT_USE_FLASH;
-	chip->bbt_options |= NAND_BBT_NO_OOB;
+	/*
+	 * ZTE only: keep the bad block table in RAM, like the vendor kernel
+	 * DTS does with "bbt-use-ram".  The in-flash BBT written by the OEM
+	 * bootloader uses a different layout (NO_OOB, main area of the last
+	 * blocks), and any write issued from U-Boot would overwrite it;
+	 * scanning the factory markers at probe time is what Linux does too.
+	 * Every other Denali platform keeps the upstream in-flash BBT.
+	 */
+	if (!(denali->caps & DENALI_CAP_BBT_NO_FLASH)) {
+		chip->bbt_options |= NAND_BBT_USE_FLASH;
+		chip->bbt_options |= NAND_BBT_NO_OOB;
+	}
 	denali->nand.ecc.mode = NAND_ECC_HW_SYNDROME;
 
 	/* no subpage writes on denali */
@@ -1297,9 +1427,22 @@ int denali_init(struct denali_nand_info *denali)
 		return ret;
 	}
 
-	dev_dbg(denali->dev,
-		"chosen ECC settings: step=%d, strength=%d, bytes=%d\n",
-		chip->ecc.size, chip->ecc.strength, chip->ecc.bytes);
+	/*
+	 * printf(), not dev_dbg()/dev_info(): CONFIG_LOGLEVEL=4 filters the
+	 * info level out, and on this IP a silently maximized 8-bit setup is
+	 * indistinguishable from a correct 4-bit one without the numbers.
+	 * Other platforms keep the upstream dev_dbg() line.
+	 */
+	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC) {
+		printf("Denali: chosen ECC settings: step=%d strength=%d bytes=%d total=%d\n",
+		       chip->ecc.size, chip->ecc.strength, chip->ecc.bytes,
+		       chip->ecc.size ? chip->ecc.bytes *
+			(mtd->writesize / chip->ecc.size) : 0);
+	} else {
+		dev_dbg(denali->dev,
+			"chosen ECC settings: step=%d, strength=%d, bytes=%d\n",
+			chip->ecc.size, chip->ecc.strength, chip->ecc.bytes);
+	}
 
 	iowrite32(FIELD_PREP(ECC_CORRECTION__ERASE_THRESHOLD, 1) |
 		  FIELD_PREP(ECC_CORRECTION__VALUE, chip->ecc.strength),
@@ -1318,6 +1461,19 @@ int denali_init(struct denali_nand_info *denali)
 	/* chip->ecc.steps is set by nand_scan_tail(); not available here */
 	iowrite32(mtd->writesize / chip->ecc.size,
 		  denali->reg + CFG_NUM_DATA_BLOCKS);
+
+	/* ZTE only: read back what actually landed in the controller, because
+	 * on this IP both a correct 4-bit and a silently maximized 8-bit setup
+	 * fit in the 64-byte spare area and are otherwise indistinguishable. */
+	if (denali->caps & DENALI_CAP_ZTE_AUTO_ECC)
+		printf("Denali: regs page=%u oob=%u skip=%u corr=0x%08x ecc_en=0x%08x blocks=%u/%u/%u\n",
+		       mtd->writesize, mtd->oobsize,
+		       ioread32(denali->reg + SPARE_AREA_SKIP_BYTES),
+		       ioread32(denali->reg + ECC_CORRECTION),
+		       ioread32(denali->reg + ECC_ENABLE),
+		       ioread32(denali->reg + CFG_DATA_BLOCK_SIZE),
+		       ioread32(denali->reg + CFG_LAST_DATA_BLOCK_SIZE),
+		       ioread32(denali->reg + CFG_NUM_DATA_BLOCKS));
 
 	mtd_set_ooblayout(mtd, &denali_ooblayout_ops);
 

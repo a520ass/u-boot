@@ -993,3 +993,68 @@ U_BOOT_CMD(
 	" size: specified in bytes\n"
 	" type: s[tatic] or d[ynamic] (default=dynamic)"
 );
+
+/*
+ * Thin wrappers around the volume management code above.  The lwIP httpd
+ * (browser recovery page) works in terms of volume names instead of the
+ * command-line table, and U-Boot elsewhere only exposes read/write, so these
+ * five entry points were added upstream after v2025.10.
+ */
+bool ubi_volume_exists(const char *volume)
+{
+	return ubi && !ubi_check((char *)volume);
+}
+
+int ubi_volume_create(const char *volume, int64_t size, bool dynamic)
+{
+	if (!ubi)
+		return ENODEV;
+
+	if (!size)
+		size = (int64_t)ubi->avail_pebs * ubi->leb_size;
+
+	return ubi_create_vol((char *)volume, size, dynamic,
+			      UBI_VOL_NUM_AUTO, false);
+}
+
+int ubi_volume_get_size(const char *volume, size_t *used_bytes,
+			size_t *reserved_bytes)
+{
+	struct ubi_volume *vol;
+
+	if (!ubi)
+		return ENODEV;
+
+	vol = ubi_find_volume((char *)volume);
+	if (!vol)
+		return ENODEV;
+
+	if (used_bytes)
+		*used_bytes = vol->used_bytes;
+	if (reserved_bytes)
+		*reserved_bytes = vol->reserved_pebs *
+			(ubi->leb_size - vol->data_pad);
+
+	return 0;
+}
+
+int ubi_volume_remove(const char *volume)
+{
+	if (!ubi)
+		return ENODEV;
+
+	return ubi_remove_vol((char *)volume);
+}
+
+int ubi_volume_rename(const char *oldname, const char *newname)
+{
+	if (!ubi)
+		return ENODEV;
+
+	return ubi_rename_vol((char *)oldname, (char *)newname);
+}
+
+int ubi_volume_read_quiet(char *volume, char *buf, loff_t offset, size_t size)
+{
+	return ubi_volume_read(volume, buf, offset, size);
+}

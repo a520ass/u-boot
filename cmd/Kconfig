@@ -2289,6 +2289,46 @@ config CMD_TFTPSRV
 	  memory. The command returns successfully after the transfer so
 	  boot scripts can boot the received image from the load address.
 
+config CMD_HTTPD
+	bool "httpd"
+	depends on NET_LWIP
+	select BUILD_BIN2C
+	select PROT_TCP_LWIP
+	help
+	  Start a browser-based U-Boot management and recovery service.  The
+	  service supports RAM uploads and downloads, command execution, and
+	  boot or reset actions.
+
+config HTTPD_DHCP_SERVER
+	bool "DHCP server for httpd"
+	depends on CMD_HTTPD
+	select PROT_UDP_LWIP
+	help
+	  Add a small DHCP address pool which can be enabled with the
+	  "httpd dhcp" command.
+
+config HTTPD_SERVER_IP
+	string "Default httpd server address"
+	depends on CMD_HTTPD
+	default "192.168.0.1"
+
+config HTTPD_SERVER_NETMASK
+	string "Default httpd network mask"
+	depends on CMD_HTTPD
+	default "255.255.255.0"
+
+config HTTPD_DHCP_POOL_START
+	int "Default DHCP pool first host number"
+	depends on HTTPD_DHCP_SERVER
+	range 1 65534
+	default 100
+
+config HTTPD_DHCP_POOL_END
+	int "Default DHCP pool last host number"
+	depends on HTTPD_DHCP_SERVER
+	range 1 65534
+	default 199
+
 config CMD_WGET
 	bool "wget"
 	default y if SANDBOX || ARCH_QEMU

@@ -19,6 +19,17 @@ config JFFS2_NAND
 	help
 	  Enable support for NAND flash as the backing store for JFFS2.
 
+config JFFS2_DEFAULT_PART
+	string "Default MTD partition for the JFFS2 commands"
+	depends on FS_JFFS2
+	default ""
+	help
+	  Label of the MTD partition that fsls/fsload/fsinfo work on when the
+	  "jffs2part" environment variable is empty, for example "usercfg".
+	  The label is resolved through the MTD layer, so the offset follows
+	  the device tree instead of a build-time constant.  Leave empty to
+	  use CONFIG_JFFS2_PART_OFFSET/PART_SIZE instead.
+
 config SYS_JFFS2_SORT_FRAGMENTS
 	bool "Enable JFFS2 sorting of filesystem fragments (SLOW!)"
 	depends on FS_JFFS2

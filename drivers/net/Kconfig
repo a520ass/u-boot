@@ -846,6 +846,16 @@ config ZYNQ_GEM
 	help
 	  This MAC is present in Xilinx Zynq and ZynqMP SoCs.
 
+config ZX279128S_GMAC
+	bool "ZTE ZX279128S GMAC"
+	depends on DM_ETH && ARCH_ZX279128S
+	select PHYLIB
+	help
+	  This driver implements the ZTE ZX279128S integrated 5-port gigabit
+	  Ethernet switch (GMAC + TM/BMU/DMA + private MDIO + ZX5201 PHY), as
+	  found on the ZTE ZXHN GM630.  The switch hardware is initialized from
+	  a fixed DMA arena and the PHY is driven through a private MDIO block.
+
 config PIC32_ETH
 	bool "Microchip PIC32 Ethernet Support"
 	depends on MACH_PIC32

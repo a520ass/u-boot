@@ -23,6 +23,16 @@ struct denali_dt_data {
 	const struct nand_ecc_caps *ecc_caps;
 };
 
+/* ZTE ZX279128S/ZX2791xx Denali: 4/8-bit BCH per 512-byte step only. */
+NAND_ECC_CAPS_SINGLE(denali_zte_ecc_caps, denali_calc_ecc_bytes,
+		     512, 4, 8);
+static const struct denali_dt_data denali_zte_data = {
+	.caps = DENALI_CAP_HW_ECC_FIXUP | DENALI_CAP_NO_DMA |
+		DENALI_CAP_ZTE_AUTO_ECC | DENALI_CAP_BBT_NO_FLASH,
+	.oob_skip_bytes = 2,
+	.ecc_caps = &denali_zte_ecc_caps,
+};
+
 NAND_ECC_CAPS_SINGLE(denali_socfpga_ecc_caps, denali_calc_ecc_bytes,
 		     512, 8, 15);
 static const struct denali_dt_data denali_socfpga_data = {
@@ -51,6 +61,10 @@ static const struct denali_dt_data denali_uniphier_v5b_data = {
 };
 
 static const struct udevice_id denali_nand_dt_ids[] = {
+	{
+		.compatible = "zxic,zx-denali-nand",
+		.data = (unsigned long)&denali_zte_data,
+	},
 	{
 		.compatible = "altr,socfpga-denali-nand",
 		.data = (unsigned long)&denali_socfpga_data,

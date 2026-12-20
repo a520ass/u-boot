@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * ZTE ZXHN GM630 device tree for the 2nd-stage U-Boot.
+ *
+ * Only the peripherals needed to get a usable U-Boot prompt and to boot
+ * Debian from a USB stick are described here:
+ *   - ZTE UART @ 0x94404000 (skip-init: stock U-Boot already set 115200 8N1)
+ *   - Denali NAND @ 0xd00000/0xd80000
+ *   - DWC2 USB 2.0 host @ 0x09000000 (the front-panel port)
+ *
+ * The 3.0 DWC3 controller at 0x09100000 can be added later if needed.
+ *
+ * DDR, core clocks and pinmux are left untouched because the stock
+ * first-stage U-Boot has already initialized them before jumping here.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+
+/ {
+	model = "ZTE ZXHN GM630";
+	compatible = "zte,zxhn-gm630", "zte,zx279128s";
+
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		/*
+		 * This is a fallback.  The real bootargs come from the
+		 * extlinux.conf APPEND line on the boot USB stick, which MUST
+		 * contain: earlycon=zteuart,0x94404000
+		 * (pl011 earlycon uses wrong register offsets on this SoC).
+		 */
+		bootargs = "console=ttyAMA0,115200n8 earlycon=zteuart,0x94404000";
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x20000000>;	/* 512 MiB */
+	};
+
+	/* The Denali NAND block is always-on; expose fixed clocks so the
+	 * mainline denali_dt driver can probe without a CRM clock driver. */
+	nand_wclk: nand-wclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <25000000>;
+		clock-output-names = "nand_wclk";
+	};
+
+	nand_xclk: nand-xclk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <100000000>;
+		clock-output-names = "nand_xclk";
+	};
+
+	nand_ecc_clk: nand-ecc-clk {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <100000000>;
+		clock-output-names = "nand_ecc_clk";
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		uart0: serial@94404000 {
+			compatible = "zte,zx279127-uart";
+			reg = <0x94404000 0x1000>;
+			/* The stock U-Boot has already configured 115200 8N1. */
+			skip-init;
+			status = "okay";
+		};
+
+		nand: nand@d00000 {
+			compatible = "zxic,zx-denali-nand";
+			reg = <0x00d00000 0x00080000>,	/* denali_reg */
+			      <0x00d80000 0x00001000>;	/* nand_data */
+			reg-names = "denali_reg", "nand_data";
+			clocks = <&nand_wclk>, <&nand_xclk>, <&nand_ecc_clk>;
+			clock-names = "nand", "nand_x", "ecc";
+			status = "okay";
+
+			/* Stock GM630 /proc/mtd layout, offsets and sizes verbatim
+			 * from the vendor kernel DTS.  U-Boot's add_mtd_partitions_of()
+			 * parses this "fixed-partitions" node so `mtd list` / `mtdparts`
+			 * show the same partitions Linux does. */
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0 {
+					label = "u-boot";
+					reg = <0x00000000 0x00200000>;
+					read-only;
+				};
+
+				partition@200000 {
+					label = "kernel0";
+					reg = <0x00200000 0x02000000>;
+				};
+
+				partition@2200000 {
+					label = "kernel1";
+					reg = <0x02200000 0x02000000>;
+				};
+
+				partition@4200000 {
+					label = "others";
+					reg = <0x04200000 0x00600000>;
+				};
+
+				partition@4800000 {
+					label = "parameter";
+					reg = <0x04800000 0x00400000>;
+					read-only;
+				};
+
+				partition@4c00000 {
+					label = "usercfg";
+					reg = <0x04c00000 0x00800000>;
+					read-only;
+				};
+
+				partition@5400000 {
+					label = "middleware";
+					reg = <0x05400000 0x00400000>;
+					read-only;
+				};
+
+				partition@5800000 {
+					label = "wlan-fs";
+					reg = <0x05800000 0x003e0000>;
+				};
+
+				partition@5be0000 {
+					label = "wlan-cal";
+					reg = <0x05be0000 0x00020000>;
+				};
+
+				partition@5c00000 {
+					label = "phoneapp";
+					reg = <0x05c00000 0x00200000>;
+					read-only;
+				};
+
+				partition@5e00000 {
+					label = "phoneapp1";
+					reg = <0x05e00000 0x00200000>;
+					read-only;
+				};
+
+				partition@6000000 {
+					label = "osgi";
+					reg = <0x06000000 0x01e00000>;
+				};
+
+				partition@7e00000 {
+					label = "osgi1";
+					reg = <0x07e00000 0x01e00000>;
+				};
+
+				partition@9c00000 {
+					label = "ubi_data";
+					reg = <0x09c00000 0x05a00000>;
+				};
+
+				partition@ff60000 {
+					label = "gn25l95";
+					reg = <0x0ff60000 0x000a0000>;
+					read-only;
+				};
+			};
+		};
+
+		/* USB 2.0 DWC2 — GM630 front-panel port (the boot-stick port). */
+		usb2: usb@9000000 {
+			compatible = "snps,dwc2";
+			reg = <0x09000000 0x00010000>;
+			/* IRQ not required: U-Boot polls the DWC2 controller. */
+			dr_mode = "host";
+			status = "okay";
+		};
+
+		/* USB 3.0 DWC3 — second controller.  xhci-dwc3 takes snps,dwc3;
+		 * clocks/resets are released by usb_crm_force_on() in board.c,
+		 * so no DT clock/reset/phy bindings are needed here. */
+		usb3: usb@9100000 {
+			compatible = "snps,dwc3";
+			reg = <0x09100000 0x00100000>;
+			dr_mode = "host";
+			status = "okay";
+		};
+
+		/* ZTE ZX279128S integrated 5-port gigabit Ethernet switch.
+		 * The stock loader has already enabled the GMAC clocks and PHY
+		 * power for TFTP; our driver re-initializes TM/BMU/DMA from a
+		 * fixed arena.  PHYs are ZX5201 on private MDIO @0x9a101000;
+		 * port0=wan (PHY 10), port1..3=lan1..3 (PHY 11..13). */
+		gmac: ethernet@92000000 {
+			compatible = "zte,zx279128s-gmac";
+			/* NOTE: 0x92000000, in the high peripheral window next to
+			 * the Top CRM (0x94000000).  A leading-zero typo here
+			 * (0x09200000) silently probes a nonexistent block and
+			 * data-aborts at base + 0x200000. */
+			reg = <0x92000000 0x00400000>;
+			/* Fixed locally-administered MAC (02-... is reserved for
+			 * local use, no OUI conflict).  "setenv ethaddr" wins if
+			 * the user wants the real address from the parameter
+			 * partition; the stock firmware's MAC is untouched. */
+			local-mac-address = [ 02 11 22 33 44 55 ];
+			phy-mode = "internal";
+			phy-handle = <&phy10>;
+			status = "okay";
+		};
+
+		mdio: mdio@9a101000 {
+			compatible = "zte,zx279128s-mdio";
+			reg = <0x9a101000 0x18>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			phy10: ethernet-phy@a {
+				reg = <10>;
+			};
+			phy11: ethernet-phy@b {
+				reg = <11>;
+			};
+			phy12: ethernet-phy@c {
+				reg = <12>;
+			};
+			phy13: ethernet-phy@d {
+				reg = <13>;
+			};
+		};
+
+		/* ZTE ZX279128S GPIO: six banks of 16 lines, one 0x40 register
+		 * block each at 0x94407000 + bank * 0x40.  Per bank:
+		 *   0x00 dir (1 = output), 0x14 data, 0x18 set, 0x1c clear.
+		 * Flat GPIO = bank * 16 + pin, so the reset button on flat
+		 * GPIO 62 is line 14 of gpio3.  The driver opens the bank's
+		 * register clock gate (LSP0 CRM + 0x1c, bit 0) in probe. */
+		gpio0: gpio@94407000 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407000 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio1: gpio@94407040 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407040 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio2: gpio@94407080 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407080 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio3: gpio@944070c0 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x944070c0 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio4: gpio@94407100 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407100 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio5: gpio@94407140 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407140 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+	};
+
+	/*
+	 * Front-panel buttons, all active low and all pulled up on the board.
+	 *
+	 * MUST stay "gpio-keys-polled".  The ZTE GPIO block (gpio-zx279128s.c)
+	 * exports no irq_chip at all, and the stock 4.1.25 BSP drives every
+	 * line through one shared handler that resamples the whole bank.  Any
+	 * interrupt-driven key node either fails to probe (gpiod_to_irq()
+	 * returns an error) or, on the BSP side, storms the shared line badly
+	 * enough to trip an RCU stall.  Polling reads one bit per query and
+	 * cannot do either.
+	 *
+	 * U-Boot has no input daemon either, so button-gpio samples on demand:
+	 * board_late_init() asks for "reset" and drops into the web recovery
+	 * console while it is held.  poll-interval and debounce-interval are
+	 * Linux-only hints and are ignored here.
+	 */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <50>;
+
+		key-reset {
+			label = "reset";
+			gpios = <&gpio3 14 GPIO_ACTIVE_LOW>;	/* flat GPIO 62 */
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		key-wlan {
+			label = "wlan";
+			gpios = <&gpio3 13 GPIO_ACTIVE_LOW>;	/* flat GPIO 61 */
+			linux,code = <KEY_RFKILL>;
+			debounce-interval = <60>;
+		};
+
+		key-wps {
+			label = "wps";
+			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;	/* flat GPIO 0 */
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+
+		/*
+		 * Flat GPIO 49 (&gpio3 1) reads 0 at rest and does not follow the
+		 * WPS button, so it is not a key and is left out.  The lines above
+		 * match the stock BSP key table: WLAN_SW 61, RESET 62, WPS_SW 0.
+		 */
+	};
+};

@@ -2658,7 +2658,9 @@ http_accept(void *arg, struct altcp_pcb *pcb, err_t err)
   return ERR_OK;
 }
 
-static void
+static struct altcp_pcb *httpd_pcb;
+
+static struct altcp_pcb *
 httpd_init_pcb(struct altcp_pcb *pcb, u16_t port)
 {
   err_t err;
@@ -2673,6 +2675,8 @@ httpd_init_pcb(struct altcp_pcb *pcb, u16_t port)
     LWIP_ASSERT("httpd_init: tcp_listen failed", pcb != NULL);
     altcp_accept(pcb, http_accept);
   }
+
+  return pcb;
 }
 
 /**
@@ -2696,7 +2700,39 @@ httpd_init(void)
 
   pcb = altcp_tcp_new_ip_type(IPADDR_TYPE_ANY);
   LWIP_ASSERT("httpd_init: tcp_new failed", pcb != NULL);
-  httpd_init_pcb(pcb, HTTPD_SERVER_PORT);
+  httpd_pcb = httpd_init_pcb(pcb, HTTPD_SERVER_PORT);
+}
+
+/**
+ * @ingroup httpd
+ * Shut the server down and release the listener.
+ *
+ * Not part of upstream lwIP 2.2: U-Boot's recovery service has to stop the
+ * server again (and restart it on the next "httpd"), while lwIP would
+ * otherwise keep the port bound for the lifetime of the firmware.
+ */
+void
+httpd_stop(void)
+{
+  err_t err;
+
+#if LWIP_HTTPD_KILL_OLD_ON_CONNECTIONS_EXCEEDED
+  /* Re-entry needs the listener port and connection state fully released. */
+  while (http_connections != NULL) {
+    http_close_or_abort_conn(http_connections->pcb, http_connections, 1);
+  }
+#endif
+
+  if (httpd_pcb == NULL) {
+    return;
+  }
+
+  altcp_accept(httpd_pcb, NULL);
+  err = altcp_close(httpd_pcb);
+  if (err != ERR_OK) {
+    altcp_abort(httpd_pcb);
+  }
+  httpd_pcb = NULL;
 }
 
 #if HTTPD_ENABLE_HTTPS
@@ -2711,7 +2747,7 @@ httpd_inits(struct altcp_tls_config *conf)
 #if LWIP_ALTCP_TLS
   struct altcp_pcb *pcb_tls = altcp_tls_new(conf, IPADDR_TYPE_ANY);
   LWIP_ASSERT("httpd_init: altcp_tls_new failed", pcb_tls != NULL);
-  httpd_init_pcb(pcb_tls, HTTPD_SERVER_PORT_HTTPS);
+  altcp_abort(httpd_init_pcb(pcb_tls, HTTPD_SERVER_PORT_HTTPS));
 #else /* LWIP_ALTCP_TLS */
   LWIP_UNUSED_ARG(conf);
 #endif /* LWIP_ALTCP_TLS */

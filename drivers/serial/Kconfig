@@ -413,6 +413,14 @@ config DEBUG_UART_PL011
 	  work. The driver will be available until the real driver model
 	  serial is running.
 
+config DEBUG_UART_ZTE
+	bool "ZTE ZX27912x UART"
+	depends on ZTE_UART_SERIAL
+	help
+	  Select this to enable a debug UART using the ZTE UART driver with
+	  the correct ZTE register offsets. Required on ZX279128S/ZX279127
+	  because the standard pl011 debug UART writes to the wrong offsets.
+
 config DEBUG_UART_PIC32
 	bool "Microchip PIC32"
 	depends on PIC32_SERIAL
@@ -883,6 +891,14 @@ config PL01X_SERIAL
 	depends on DM_SERIAL
 	help
 	  Select this to enable a UART for platforms using PL010 or PL011.
+
+config ZTE_UART_SERIAL
+	bool "ZTE ZX27912x UART driver"
+	depends on DM_SERIAL
+	help
+	  Select this to enable the UART found on ZTE ZX279128S/ZX279127
+	  SoCs. It is PL011-like but with a different register map and flag
+	  bit positions, so the standard PL011 driver cannot be used.
 
 config ROCKCHIP_SERIAL
 	bool "Rockchip on-chip UART support"

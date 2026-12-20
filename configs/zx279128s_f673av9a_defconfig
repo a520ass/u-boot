@@ -1,0 +1,148 @@
+CONFIG_ARM=y
+CONFIG_ARCH_ZX279128S=y
+CONFIG_SYS_ARCH="arm"
+CONFIG_TARGET_ZX279128S_F673AV9A=y
+CONFIG_SYS_CPU="armv7"
+CONFIG_SYS_VENDOR="zte"
+CONFIG_SYS_BOARD="zx279128s"
+CONFIG_TEXT_BASE=0x40008000
+CONFIG_SYS_MALLOC_LEN=0x100000
+CONFIG_HAS_CUSTOM_SYS_INIT_SP_ADDR=y
+CONFIG_CUSTOM_SYS_INIT_SP_ADDR=0x4f000000
+CONFIG_DEFAULT_DEVICE_TREE="zx279128s-f673av9a"
+CONFIG_OF_EMBED=y
+CONFIG_SYS_LOAD_ADDR=0x44000000
+CONFIG_SYS_BOOTM_LEN=0x2000000
+
+# Environment: last 128 KiB erase block of the "others" partition, i.e.
+# device offset 0x5e0000 (others runs 0x200000..0x600000).  This board has
+# no raw NAND array, so env lives in the generic MTD backend, which works on
+# the SPI-NAND master device.  "spi-nand0" is the name spinand_probe()
+# assigns to the mtd_info, see drivers/mtd/nand/spi/core.c.
+CONFIG_ENV_IS_IN_MTD=y
+CONFIG_ENV_MTD_DEV="spi-nand0"
+CONFIG_ENV_OFFSET=0x5E0000
+CONFIG_ENV_SIZE=0x2000
+CONFIG_CMD_SAVEENV=y
+
+# Serial (ZTE UART with correct register offsets) + debug UART
+CONFIG_DM_SERIAL=y
+CONFIG_ZTE_UART_SERIAL=y
+CONFIG_DEBUG_UART=y
+CONFIG_DEBUG_UART_ZTE=y
+CONFIG_DEBUG_UART_BASE=0x94404000
+CONFIG_DEBUG_UART_CLOCK=0
+CONFIG_BAUDRATE=115200
+
+# Console / boot
+CONFIG_BOOTDELAY=3
+CONFIG_USE_BOOTARGS=y
+CONFIG_BOOTARGS="console=ttyAMA0,115200n8 earlycon=zteuart,0x94404000"
+
+CONFIG_BOOTSTD_DEFAULTS=y
+CONFIG_CMD_BOOTFLOW=y
+
+# Console / boot command: drop into the web recovery console when there is no
+# bootable system or the reset key is held -- identical logic to the GM630.
+CONFIG_USE_BOOTCOMMAND=y
+CONFIG_BOOTCOMMAND="if test x${recovery_forced} = x1; then run web_recovery; fi; if test x${boot_production} != x; then run boot_production; fi; run web_recovery"
+CONFIG_BOARD_LATE_INIT=y
+
+# Legacy uImage support (the stock loader boots us with bootm)
+CONFIG_LEGACY_IMAGE_FORMAT=y
+CONFIG_CMD_BOOTM=y
+CONFIG_CMD_BOOTI=y
+
+# Clocks (fixed-clock providers in the DT)
+CONFIG_CLK=y
+
+# MTD on SPI-NAND: spifc controller -> spi-mem -> spi-nand -> mtd
+CONFIG_SPI=y
+CONFIG_DM_SPI=y
+CONFIG_ZX_QSPI=y
+CONFIG_MTD=y
+CONFIG_DM_MTD=y
+CONFIG_MTD_SPI_NAND=y
+CONFIG_CMD_MTD=y
+
+# JFFS2 on SPI-NAND.  CONFIG_JFFS2_NAND normally means "use the legacy
+# nand_info[] table", which SPI-NAND never fills -- it exists only as an
+# mtd_info.  fs/jffs2 and cmd/jffs2.c were extended to fall back to the mtd
+# device list, so "fsls" / "fsload" work here as they do on the GM630.
+# Default target is the stock usercfg volume (0x0e00000, 8 MiB).
+CONFIG_FS_JFFS2=y
+CONFIG_JFFS2_LZO=y
+CONFIG_JFFS2_NAND=y
+CONFIG_CMD_JFFS2=y
+CONFIG_JFFS2_DEFAULT_PART="usercfg"
+CONFIG_JFFS2_DEV="nand0"
+CONFIG_JFFS2_PART_OFFSET=0x00e00000
+CONFIG_JFFS2_PART_SIZE=0x00800000
+
+# USB host: DWC2 @0x9000000 (front panel) + DWC3/xHCI @0x9100000
+CONFIG_CMD_USB=y
+CONFIG_USB=y
+CONFIG_DM_USB=y
+CONFIG_USB_DWC2=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_XHCI_DWC3=y
+CONFIG_USB_STORAGE=y
+CONFIG_BLK=y
+CONFIG_PARTITIONS=y
+CONFIG_CMD_PART=y
+
+# Filesystems for extlinux.conf + rootfs on a USB stick
+CONFIG_CMD_EXT4=y
+CONFIG_CMD_EXT2=y
+CONFIG_CMD_FAT=y
+CONFIG_FS_EXT4=y
+CONFIG_FS_FAT=y
+CONFIG_CMD_SYSBOOT=y
+CONFIG_SYSBOOT_EXT2_SUPPORT=y
+CONFIG_PXE_UTILS=y
+
+# Ethernet: ZX279128S GMAC + ZX5201 PHY, lwIP stack (same as the GM630)
+CONFIG_NET_LWIP=y
+CONFIG_NETDEVICES=y
+CONFIG_DM_ETH=y
+CONFIG_DM_MDIO=y
+CONFIG_PHYLIB=y
+CONFIG_ZX279128S_GMAC=y
+
+# GPIO buttons: the ZTE GPIO controller plus the key polled in board_late_init()
+# and the "button"/"gpio" console commands.
+CONFIG_DM_GPIO=y
+CONFIG_ZX279128S_GPIO=y
+CONFIG_BUTTON=y
+CONFIG_BUTTON_GPIO=y
+CONFIG_CMD_BUTTON=y
+CONFIG_CMD_GPIO=y
+CONFIG_CMD_GPIO_READ=y
+
+CONFIG_CMD_NET=y
+CONFIG_CMD_PING=y
+CONFIG_CMD_DHCP=y
+CONFIG_CMD_BOOTP=y
+CONFIG_CMD_TFTPBOOT=y
+CONFIG_CMD_HTTPD=y
+CONFIG_FIT=y
+CONFIG_FIT_SIGNATURE=y
+CONFIG_HTTPD_DHCP_SERVER=y
+CONFIG_HTTPD_SERVER_IP="192.168.66.1"
+CONFIG_CMD_NFS=y
+CONFIG_CMD_MII=y
+
+# Misc
+CONFIG_CMD_ECHO=y
+CONFIG_CMD_SLEEP=y
+CONFIG_CMD_MEMINFO=y
+CONFIG_CMD_READ=y
+CONFIG_CMD_WRITE=y
+CONFIG_CMD_DM=y
+CONFIG_CMD_FDT=y
+CONFIG_CMD_PRINTENV=y
+CONFIG_CMD_SETENV=y
+CONFIG_DISPLAY_BOARDINFO=y
+CONFIG_SPL_LIBCOMMON_SUPPORT=y
+CONFIG_CMD_UBI=y
+CONFIG_CMD_UBIFS=y

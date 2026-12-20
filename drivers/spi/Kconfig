@@ -663,6 +663,14 @@ config ZYNQ_QSPI
 	  Zynq QSPI IP core. This IP is used to connect the flash in
 	  4-bit qspi, 8-bit dual stacked and shared 4-bit dual parallel.
 
+config ZX_QSPI
+	bool "ZTE ZX279128S SPI flash controller (spifc)"
+	depends on DM_SPI && SPI_MEM
+	help
+	  SPI flash controller found on the ZTE ZX279128S SoC (A9 based GPON
+	  ONT chips), driving SPI-NAND from a 16-entry FIFO.  Enable this to
+	  boot from or access the SPI-NAND on boards such as the F673AV9A.
+
 config ZYNQMP_GQSPI
 	bool "Configure ZynqMP Generic QSPI"
 	depends on ARCH_VERSAL || ARCH_VERSAL_NET || ARCH_VERSAL2 || ARCH_ZYNQ || ARCH_ZYNQMP

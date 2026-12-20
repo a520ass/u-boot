@@ -142,6 +142,15 @@ struct ubi_volume *ubi_find_volume(const char *volume);
  * Return: 0 on success, or -ve on error.
  */
 int ubi_remove_vol(const char *volume);
+/* Helpers the lwIP httpd (browser recovery page) works through. */
+bool ubi_volume_exists(const char *volume);
+int ubi_volume_create(const char *volume, int64_t size, bool dynamic);
+int ubi_volume_remove(const char *volume);
+int ubi_volume_rename(const char *oldname, const char *newname);
+int ubi_volume_get_size(const char *volume, size_t *used_bytes,
+			size_t *reserved_bytes);
+int ubi_volume_read_quiet(char *volume, char *buf, loff_t offset, size_t size);
+
 
 extern struct ubi_device *ubi_devices[];
 int cmd_ubifs_mount(const char *vol_name);

@@ -78,6 +78,9 @@
 #include <image.h>
 #include <malloc.h>
 #include <jffs2/jffs2.h>
+
+/* fs/jffs2/jffs2_1pass.c - drops the cached directory tree of a partition */
+extern void jffs2_free_cache(struct part_info *part);
 #include <linux/bug.h>
 #include <linux/list.h>
 #include <linux/ctype.h>
@@ -92,6 +95,20 @@
 #include <linux/mtd/mtd.h>
 #include <linux/mtd/onenand.h>
 #include <onenand_uboot.h>
+#endif
+
+/*
+ * Runtime MTD partition selection (env "jffs2part").  Only possible when the
+ * board has the MTD command / driver model, because that is what registers
+ * the device-tree partitions in the MTD layer.
+ */
+#if !defined(CONFIG_CMD_MTDPARTS) && IS_ENABLED(CONFIG_CMD_MTD) && \
+	CONFIG_IS_ENABLED(DM)
+#define JFFS2_PART_SELECT
+#include <mtd.h>
+#include <dm.h>
+#include <dm/ofnode.h>
+#include <linux/mtd/partitions.h>
 #endif
 
 /* enable/disable debugging messages */
@@ -168,15 +185,33 @@ static int mtd_device_validate(u8 type, u8 num, u32 *size)
 		printf("support for FLASH devices not present\n");
 #endif
 	} else if (type == MTD_DEV_TYPE_NAND) {
-#if defined(CONFIG_JFFS2_NAND) && defined(CONFIG_CMD_NAND)
-		struct mtd_info *mtd = get_nand_dev_by_index(num);
+#if defined(CONFIG_JFFS2_NAND)
+		struct mtd_info *mtd = NULL;
+		int pos = 0;
+
+#if defined(CONFIG_CMD_NAND)
+		mtd = get_nand_dev_by_index(num);
+#endif
+		if (!mtd) {
+			/* SPI-NAND only ever shows up in the mtd device list. */
+			mtd_probe_devices();
+			mtd_for_each_device(mtd) {
+				if (mtd->index == num)
+					break;
+			}
+			if (!mtd) {
+				mtd_for_each_device(mtd) {
+					if (pos++ == num)
+						break;
+				}
+			}
+		}
 		if (mtd) {
 			*size = mtd->size;
 			return 0;
 		}
 
-		printf("no such NAND device: %s%d (valid range 0 ... %d)\n",
-				MTD_DEV_TYPE(type), num, CONFIG_SYS_MAX_NAND_DEVICE - 1);
+		printf("no such NAND device: %s%d\n", MTD_DEV_TYPE(type), num);
 #else
 		printf("support for NAND devices not present\n");
 #endif
@@ -445,6 +480,306 @@ static struct part_info* jffs2_part_info(struct mtd_device *dev, unsigned int pa
 	return NULL;
 }
 
+#ifdef JFFS2_PART_SELECT
+/**
+ * Point the JFFS2 commands at a new slice of the flash.
+ *
+ * The directory tree built by the first pass hangs off part->jffs2_priv and
+ * survives between commands, so it has to be dropped when the slice moves -
+ * otherwise "setenv jffs2part ..." would keep listing the previous volume.
+ */
+static void jffs2_set_slice(struct part_info *part, u64 offset, u64 size)
+{
+	if (part->offset == offset && part->size == size)
+		return;
+
+	/*
+	 * The tree is keyed by absolute flash offsets, so it describes the old
+	 * volume once the slice moves.  Free it (clears jffs2_priv itself) rather
+	 * than leak it - fs/jffs2 only looks at the pointer to decide whether a
+	 * rescan is needed.
+	 */
+#if defined(CONFIG_FS_JFFS2)
+	jffs2_free_cache(part);
+#else
+	part->jffs2_priv = NULL;
+#endif
+
+	part->offset = offset;
+	part->size = size;
+}
+
+
+/* mtd device that backs the JFFS2 partition (cmd-side copy of the lookup used
+ * by fs/jffs2, which keeps its own static one). */
+static struct mtd_info *jffs2_cmd_mtd_by_num(int num)
+{
+	struct mtd_info *mtd = NULL;
+	int pos = 0;
+
+	mtd_for_each_device(mtd) {
+		if (mtd->index == num)
+			return mtd;
+	}
+	mtd_for_each_device(mtd) {
+		if (pos++ == num)
+			return mtd;
+	}
+
+	return NULL;
+}
+
+static struct mtd_info *jffs2_backing_mtd(void)
+{
+	struct mtdids *id;
+	struct mtd_info *mtd;
+
+	if (!current_mtd_dev || !current_mtd_dev->id)
+		return NULL;
+
+	id = current_mtd_dev->id;
+
+#if defined(CONFIG_CMD_NAND)
+	mtd = get_nand_dev_by_index(id->num);
+	if (mtd)
+		return mtd;
+#endif
+	mtd = jffs2_cmd_mtd_by_num(id->num);
+	if (!mtd) {
+		mtd_probe_devices();
+		mtd = jffs2_cmd_mtd_by_num(id->num);
+	}
+
+	return mtd;
+}
+
+/* Node holding the "partitions" container of the chip behind this JFFS2
+ * partition, or an invalid node when there is none. */
+static ofnode jffs2_parts_node(void)
+{
+	struct mtd_info *mtd = jffs2_backing_mtd();
+	ofnode node, parts;
+
+	if (!mtd)
+		return ofnode_null();
+
+	node = mtd->dev ? dev_ofnode(mtd->dev) : mtd->flash_node;
+	if (!ofnode_valid(node))
+		return ofnode_null();
+
+	parts = ofnode_find_subnode(node, "partitions");
+	if (!ofnode_valid(parts) ||
+	    !ofnode_device_is_compatible(parts, "fixed-partitions"))
+		return ofnode_null();
+
+	return parts;
+}
+
+/**
+ * Resolve a partition label straight from the device tree.
+ *
+ * The MTD layer only turns fixed-partitions into mtd devices when it manages
+ * to parse them; if it did not, "mtd list" shows a bare "spi-nand0" and
+ * get_mtd_device_nm() finds nothing.  Reading the label from the very node
+ * that describes the chip works either way.
+ */
+static int jffs2_dt_part_lookup(const char *label, u64 *poff, u64 *psize)
+{
+	struct mtd_info *mtd = jffs2_backing_mtd();
+	ofnode parts, child;
+	u64 base;
+
+	parts = jffs2_parts_node();
+	if (!ofnode_valid(parts))
+		return -ENODEV;
+
+	base = mtd ? mtd->offset : 0;
+
+	ofnode_for_each_subnode(child, parts) {
+		const char *name = ofnode_read_string(child, "label");
+		fdt_addr_t offset;
+		fdt_size_t size;
+
+		if (!name)
+			name = ofnode_read_string(child, "name");
+		if (!name || strcmp(name, label))
+			continue;
+
+		offset = ofnode_get_addr_size_index_notrans(child, 0, &size);
+		if (offset == FDT_ADDR_T_NONE)
+			return -ENODEV;
+		if (size == MTDPART_SIZ_FULL)
+			size = mtd->size - offset;
+
+		*poff = base + offset;
+		*psize = size;
+		return 0;
+	}
+
+	return -ENODEV;
+}
+
+#endif /* JFFS2_PART_SELECT */
+
+/**
+ * Select the MTD partition the JFFS2 commands operate on.
+ *
+ * The target is chosen in this order:
+ *
+ *   1. environment variable "jffs2part", in either of two forms:
+ *
+ *      a) the label of any partition the MTD layer knows about (the
+ *         device-tree "fixed-partitions" children, i.e. the same names
+ *         "mtd list" prints):
+ *
+ *             setenv jffs2part wlan-fs
+ *             fsls /
+ *
+ *      b) a raw slice "0xOFFSET[:0xSIZE]", for volumes that no partition
+ *         describes - the F673AV9A kernel container sits at 0x20000, and
+ *         its JFFS2 volume inside holds the uImage as a file:
+ *
+ *             setenv jffs2part 0x20000:0x20000
+ *             fsls /
+ *
+ *         SIZE defaults to CONFIG_JFFS2_PART_SIZE and is clamped to the end
+ *         of the flash.
+ *
+ *   2. CONFIG_JFFS2_DEFAULT_PART, when the board defines it (the GM630 points
+ *      it at "usercfg").  It goes through the same MTD lookup, so the offset
+ *      cannot drift away from the device tree;
+ *
+ *   3. CONFIG_JFFS2_PART_OFFSET / CONFIG_JFFS2_PART_SIZE, which is also the
+ *      fallback when the default label cannot be found.
+ *
+ * A label named explicitly in "jffs2part" that does not exist is an error,
+ * so a typo cannot silently read a different region.
+ *
+ * @param part	partition description to fill in
+ * Return: 0 on success (or nothing selected), negative on a bad label
+ */
+static int jffs2_part_select(struct part_info *part)
+{
+#ifdef JFFS2_PART_SELECT
+	const char *env_name = env_get("jffs2part");
+	const char *name = env_name;
+	bool from_env = env_name && *env_name;
+	struct mtd_info *mtd, *parent;
+	u64 offset;
+
+#ifdef CONFIG_JFFS2_DEFAULT_PART
+	if (!from_env)
+		name = CONFIG_JFFS2_DEFAULT_PART;
+#endif
+
+	if (!name || !*name) {
+		jffs2_set_slice(part, CONFIG_JFFS2_PART_OFFSET,
+				CONFIG_JFFS2_PART_SIZE);
+		return 0;
+	}
+
+	/* "0xOFFSET[:0xSIZE]" selects a raw slice of the flash. */
+	if (isdigit((unsigned char)name[0]) ||
+	    (name[0] == '0' && (name[1] == 'x' || name[1] == 'X'))) {
+		char *slice = (char *)name;
+		char *end;
+		u64 offset, size, dev_size;
+
+		offset = hextoul(slice, &end);
+		if (end == slice) {
+			printf("JFFS2: bad offset in jffs2part='%s'\n", name);
+			return -EINVAL;
+		}
+		size = CONFIG_JFFS2_PART_SIZE;
+		if (*end == ':') {
+			const char *sz = end + 1;
+
+			size = hextoul(sz, &end);
+			if (end == sz) {
+				printf("JFFS2: bad size in jffs2part='%s'\n", name);
+				return -EINVAL;
+			}
+		}
+		if (*end) {
+			printf("JFFS2: junk after jffs2part='%s'\n", name);
+			return -EINVAL;
+		}
+		if (!size) {
+			printf("JFFS2: zero size in jffs2part='%s'\n", name);
+			return -EINVAL;
+		}
+
+		dev_size = (part->dev && part->dev->id) ? part->dev->id->size : 0;
+		if (dev_size && offset >= dev_size) {
+			printf("JFFS2: offset 0x%llx past end of flash (0x%llx)\n",
+			       (unsigned long long)offset,
+			       (unsigned long long)dev_size);
+			return -EINVAL;
+		}
+		if (dev_size && offset + size > dev_size)
+			size = dev_size - offset;
+
+		jffs2_set_slice(part, offset, size);
+		printf("JFFS2: raw slice offset 0x%llx size 0x%llx (jffs2part)\n",
+		       (unsigned long long)offset, (unsigned long long)size);
+		return 0;
+	}
+
+	/* Device-tree partitions only exist once the MTD layer has probed them.
+	 * Try on every command: the first attempt can be a no-op (mtd_probe_devices()
+	 * bails out while mtdparts/mtdids are still unset), and latching that with
+	 * a static flag made "fsls" depend on whether "mtd list" ran first. */
+	mtd_probe_devices();
+
+	mtd = get_mtd_device_nm(name);
+	if (IS_ERR(mtd)) {
+		u64 dt_off, dt_size;
+
+		/* The MTD layer may not have registered the children at all;
+		 * read the label from the device tree instead. */
+		if (jffs2_dt_part_lookup(name, &dt_off, &dt_size) == 0) {
+			jffs2_set_slice(part, dt_off, dt_size);
+			printf("JFFS2: partition '%s' from device tree (offset 0x%llx, size 0x%llx)%s\n",
+			       name, (unsigned long long)dt_off,
+			       (unsigned long long)dt_size,
+			       from_env ? "" : " [default]");
+			return 0;
+		}
+
+		if (from_env) {
+			printf("JFFS2: no partition named '%s' (see \"mtd list\")\n",
+			       name);
+			return -ENODEV;
+		}
+
+		printf("JFFS2: default partition '%s' not found, using 0x%x+0x%x\n",
+		       name, CONFIG_JFFS2_PART_OFFSET,
+		       CONFIG_JFFS2_PART_SIZE);
+		jffs2_set_slice(part, CONFIG_JFFS2_PART_OFFSET,
+				CONFIG_JFFS2_PART_SIZE);
+		return 0;
+	}
+
+	/* Partitions may be nested; the sum of the parents' offsets is the
+	 * absolute offset inside the flash device. */
+	offset = mtd->offset;
+	for (parent = mtd->parent; parent; parent = parent->parent)
+		offset += parent->offset;
+
+	jffs2_set_slice(part, offset, mtd->size);
+	printf("JFFS2: using MTD partition '%s' (offset 0x%llx, size 0x%llx)%s\n",
+	       mtd->name, (unsigned long long)offset,
+	       (unsigned long long)mtd->size,
+	       from_env ? "" : " [default]");
+
+	put_mtd_device(mtd);
+	return 0;
+#else
+	(void)part;
+	return 0;
+#endif
+}
+
 /***************************************************/
 /* U-Boot commands				   */
 /***************************************************/
@@ -487,6 +822,8 @@ int do_jffs2_fsload(struct cmd_tbl *cmdtp, int flag, int argc,
 		return 1;
 
 	if ((part = jffs2_part_info(current_mtd_dev, current_mtd_partnum))){
+		if (jffs2_part_select(part))
+			return 1;
 
 		/* check partition type for cramfs */
 		fsname = (cramfs_check(part) ? "CRAMFS" : "JFFS2");
@@ -536,6 +873,8 @@ int do_jffs2_ls(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 		return 1;
 
 	if ((part = jffs2_part_info(current_mtd_dev, current_mtd_partnum))){
+		if (jffs2_part_select(part))
+			return 1;
 
 		/* check partition type for cramfs */
 		if (cramfs_check(part)) {
@@ -572,6 +911,8 @@ int do_jffs2_fsinfo(struct cmd_tbl *cmdtp, int flag, int argc,
 		return 1;
 
 	if ((part = jffs2_part_info(current_mtd_dev, current_mtd_partnum))){
+		if (jffs2_part_select(part))
+			return 1;
 
 		/* check partition type for cramfs */
 		fsname = (cramfs_check(part) ? "CRAMFS" : "JFFS2");

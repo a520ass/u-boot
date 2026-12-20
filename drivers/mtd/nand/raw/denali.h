@@ -319,6 +319,10 @@ struct denali_nand_info {
 
 #define DENALI_CAP_HW_ECC_FIXUP			BIT(0)
 #define DENALI_CAP_DMA_64BIT			BIT(1)
+#define DENALI_CAP_NO_DMA			BIT(2)
+#define DENALI_CAP_ZTE_AUTO_ECC			BIT(3)
+/* Keep the bad block table in RAM; do not use/overwrite an in-flash BBT */
+#define DENALI_CAP_BBT_NO_FLASH			BIT(4)
 
 int denali_calc_ecc_bytes(int step_size, int strength);
 int denali_wait_reset_complete(struct denali_nand_info *denali);
