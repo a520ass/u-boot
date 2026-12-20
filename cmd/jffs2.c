@@ -179,15 +179,33 @@ static int mtd_device_validate(u8 type, u8 num, u32 *size)
 		printf("support for FLASH devices not present\n");
 #endif
 	} else if (type == MTD_DEV_TYPE_NAND) {
-#if defined(CONFIG_JFFS2_NAND) && defined(CONFIG_CMD_NAND)
-		struct mtd_info *mtd = get_nand_dev_by_index(num);
+#if defined(CONFIG_JFFS2_NAND)
+		struct mtd_info *mtd = NULL;
+		int pos = 0;
+
+#if defined(CONFIG_CMD_NAND)
+		mtd = get_nand_dev_by_index(num);
+#endif
+		if (!mtd) {
+			/* SPI-NAND only ever shows up in the mtd device list. */
+			mtd_probe_devices();
+			mtd_for_each_device(mtd) {
+				if (mtd->index == num)
+					break;
+			}
+			if (!mtd) {
+				mtd_for_each_device(mtd) {
+					if (pos++ == num)
+						break;
+				}
+			}
+		}
 		if (mtd) {
 			*size = mtd->size;
 			return 0;
 		}
 
-		printf("no such NAND device: %s%d (valid range 0 ... %d)\n",
-				MTD_DEV_TYPE(type), num, CONFIG_SYS_MAX_NAND_DEVICE - 1);
+		printf("no such NAND device: %s%d\n", MTD_DEV_TYPE(type), num);
 #else
 		printf("support for NAND devices not present\n");
 #endif

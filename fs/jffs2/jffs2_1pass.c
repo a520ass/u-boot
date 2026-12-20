@@ -144,9 +144,11 @@
 /* keeps pointer to currentlu processed partition */
 static struct part_info *current_part;
 
-#if (defined(CONFIG_JFFS2_NAND) && \
-     defined(CONFIG_CMD_NAND) )
+#if defined(CONFIG_JFFS2_NAND)
+#if defined(CONFIG_CMD_NAND)
 #include <nand.h>
+#endif
+#include <mtd.h>
 /*
  * Support for jffs2 on top of NAND-flash
  *
@@ -169,18 +171,51 @@ static struct part_info *current_part;
 static u8* nand_cache = NULL;
 static u32 nand_cache_off = (u32)-1;
 
-static int read_nand_cached(u32 off, u32 size, u_char *buf)
+/*
+ * Find the mtd behind this JFFS2 partition.
+ *
+ * Raw NAND boards reach it through the legacy nand_info[] table.  SPI-NAND
+ * never populates that table (it exists only as an mtd_info), so fall back to
+ * the mtd device list: first by index, then by position, because a board that
+ * also has an SPI-NOR may shift the indices.
+ */
+static struct mtd_info *jffs2_backing_mtd(void)
 {
 	struct mtdids *id = current_part->dev->id;
+	struct mtd_info *mtd = NULL;
+	int pos = 0;
+
+#if defined(CONFIG_CMD_NAND)
+	mtd = get_nand_dev_by_index(id->num);
+	if (mtd)
+		return mtd;
+#endif
+	mtd_probe_devices();
+	mtd_for_each_device(mtd) {
+		if (mtd->index == id->num)
+			return mtd;
+	}
+	mtd_for_each_device(mtd) {
+		if (pos++ == id->num)
+			return mtd;
+	}
+
+	return NULL;
+}
+
+static int read_nand_cached(u32 off, u32 size, u_char *buf)
+{
 	struct mtd_info *mtd;
 	u32 bytes_read = 0;
 	size_t retlen;
 	size_t toread;
 	int cpy_bytes;
 
-	mtd = get_nand_dev_by_index(id->num);
-	if (!mtd)
+	mtd = jffs2_backing_mtd();
+	if (!mtd) {
+		printf("read_nand_cached: no flash device behind this JFFS2 partition\n");
 		return -1;
+	}
 
 	while (bytes_read < size) {
 		retlen = NAND_CACHE_SIZE;
@@ -206,8 +241,8 @@ static int read_nand_cached(u32 off, u32 size, u_char *buf)
 				toread = mtd->size - nand_cache_off;
 
 			retlen = toread;
-			if (nand_read(mtd, nand_cache_off,
-				      &retlen, nand_cache) < 0 ||
+			if (mtd_read(mtd, nand_cache_off, toread,
+				     &retlen, nand_cache) < 0 ||
 					retlen != toread) {
 				printf("read_nand_cached: error reading nand off %#x size %d bytes\n",
 						nand_cache_off, toread);
@@ -423,7 +458,7 @@ static inline void *get_fl_mem(u32 off, u32 size, void *ext_buf)
 		return get_fl_mem_nor(off, size, ext_buf);
 		break;
 #endif
-#if defined(CONFIG_JFFS2_NAND) && defined(CONFIG_CMD_NAND)
+#if defined(CONFIG_JFFS2_NAND)
 	case MTD_DEV_TYPE_NAND:
 		return get_fl_mem_nand(off, size, ext_buf);
 		break;
@@ -450,8 +485,7 @@ static inline void *get_node_mem(u32 off, void *ext_buf)
 		return get_node_mem_nor(off, ext_buf);
 		break;
 #endif
-#if defined(CONFIG_JFFS2_NAND) && \
-    defined(CONFIG_CMD_NAND)
+#if defined(CONFIG_JFFS2_NAND)
 	case MTD_DEV_TYPE_NAND:
 		return get_node_mem_nand(off, ext_buf);
 		break;
@@ -477,7 +511,7 @@ static inline void put_fl_mem(void *buf, void *ext_buf)
 	if (buf == ext_buf)
 		return;
 	switch (id->type) {
-#if defined(CONFIG_JFFS2_NAND) && defined(CONFIG_CMD_NAND)
+#if defined(CONFIG_JFFS2_NAND)
 	case MTD_DEV_TYPE_NAND:
 		return put_fl_mem_nand(buf);
 #endif

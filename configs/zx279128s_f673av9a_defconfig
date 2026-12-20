@@ -65,9 +65,18 @@ CONFIG_DM_MTD=y
 CONFIG_MTD_SPI_NAND=y
 CONFIG_CMD_MTD=y
 
-# Note: no CONFIG_CMD_NAND / CONFIG_JFFS2_NAND here.  Those two talk to the
-# legacy nand_info[] array, which only raw-NAND drivers populate; SPI-NAND
-# only exists as an mtd_info, so use "mtd read/write/erase" instead.
+# JFFS2 on SPI-NAND.  CONFIG_JFFS2_NAND normally means "use the legacy
+# nand_info[] table", which SPI-NAND never fills -- it exists only as an
+# mtd_info.  fs/jffs2 and cmd/jffs2.c were extended to fall back to the mtd
+# device list, so "fsls" / "fsload" work here as they do on the GM630.
+# Default target is the stock usercfg volume (0x0e00000, 8 MiB).
+CONFIG_FS_JFFS2=y
+CONFIG_JFFS2_LZO=y
+CONFIG_JFFS2_NAND=y
+CONFIG_CMD_JFFS2=y
+CONFIG_JFFS2_DEV="nand0"
+CONFIG_JFFS2_PART_OFFSET=0x00e00000
+CONFIG_JFFS2_PART_SIZE=0x00800000
 
 # USB host: DWC2 @0x9000000 (front panel) + DWC3/xHCI @0x9100000
 CONFIG_CMD_USB=y
