@@ -169,7 +169,8 @@ static struct part_info *current_part;
 #define NAND_CACHE_SIZE (NAND_CACHE_PAGES*NAND_PAGE_SIZE)
 
 static u8* nand_cache = NULL;
-static u32 nand_cache_off = (u32)-1;
+static u32 nand_cache_off;	/* flash offset of the cached window */
+static u32 nand_cache_len;	/* bytes actually present in nand_cache */
 
 /*
  * Find the mtd behind this JFFS2 partition.
@@ -179,28 +180,48 @@ static u32 nand_cache_off = (u32)-1;
  * the mtd device list: first by index, then by position, because a board that
  * also has an SPI-NOR may shift the indices.
  */
-static struct mtd_info *jffs2_backing_mtd(void)
+/* Nth mtd device, by index first and by position second. */
+static struct mtd_info *jffs2_mtd_by_num(int num)
 {
-	struct mtdids *id = current_part->dev->id;
 	struct mtd_info *mtd = NULL;
 	int pos = 0;
+
+	mtd_for_each_device(mtd) {
+		if (mtd->index == num)
+			return mtd;
+	}
+	mtd_for_each_device(mtd) {
+		if (pos++ == num)
+			return mtd;
+	}
+
+	return NULL;
+}
+
+static struct mtd_info *jffs2_backing_mtd(void)
+{
+	struct mtdids *id;
+	struct mtd_info *mtd;
+
+	if (!current_part || !current_part->dev || !current_part->dev->id)
+		return NULL;
+
+	id = current_part->dev->id;
 
 #if defined(CONFIG_CMD_NAND)
 	mtd = get_nand_dev_by_index(id->num);
 	if (mtd)
 		return mtd;
 #endif
-	mtd_probe_devices();
-	mtd_for_each_device(mtd) {
-		if (mtd->index == id->num)
-			return mtd;
-	}
-	mtd_for_each_device(mtd) {
-		if (pos++ == id->num)
-			return mtd;
+	/* Probe only on a miss: mtd_probe_devices() is not free, and this is
+	 * called for every 8 KiB the scanner pulls in. */
+	mtd = jffs2_mtd_by_num(id->num);
+	if (!mtd) {
+		mtd_probe_devices();
+		mtd = jffs2_mtd_by_num(id->num);
 	}
 
-	return NULL;
+	return mtd;
 }
 
 static int read_nand_cached(u32 off, u32 size, u_char *buf)
@@ -209,7 +230,9 @@ static int read_nand_cached(u32 off, u32 size, u_char *buf)
 	u32 bytes_read = 0;
 	size_t retlen;
 	size_t toread;
+	u32 pos;
 	int cpy_bytes;
+	int ret;
 
 	mtd = jffs2_backing_mtd();
 	if (!mtd) {
@@ -218,13 +241,20 @@ static int read_nand_cached(u32 off, u32 size, u_char *buf)
 	}
 
 	while (bytes_read < size) {
-		retlen = NAND_CACHE_SIZE;
-		if( nand_cache_off + retlen > mtd->size )
-			retlen = mtd->size - nand_cache_off;
+		pos = off + bytes_read;
 
-		if ((off + bytes_read < nand_cache_off) ||
-		    (off + bytes_read >= nand_cache_off + retlen)) {
-			nand_cache_off = (off + bytes_read) & NAND_PAGE_MASK;
+		/*
+		 * Refill the window when it does not cover "pos".  The length
+		 * used for the hit test is the length actually read: near the
+		 * end of the chip the window is shorter than NAND_CACHE_SIZE,
+		 * and assuming the full size there copied uninitialised bytes
+		 * (and, with the old (u32)-1 initial offset, also relied on an
+		 * integer wrap in the comparison).
+		 */
+		if (!nand_cache_len || pos < nand_cache_off ||
+		    pos >= nand_cache_off + nand_cache_len) {
+			nand_cache_off = pos & NAND_PAGE_MASK;
+
 			if (!nand_cache) {
 				/* This memory never gets freed but 'cause
 				   it's a bootloader, nobody cares */
@@ -237,23 +267,31 @@ static int read_nand_cached(u32 off, u32 size, u_char *buf)
 			}
 
 			toread = NAND_CACHE_SIZE;
-			if( nand_cache_off + toread > mtd->size )
+			if (nand_cache_off + toread > mtd->size)
 				toread = mtd->size - nand_cache_off;
-
-			retlen = toread;
-			if (mtd_read(mtd, nand_cache_off, toread,
-				     &retlen, nand_cache) < 0 ||
-					retlen != toread) {
-				printf("read_nand_cached: error reading nand off %#x size %d bytes\n",
-						nand_cache_off, toread);
+			if (!toread) {
+				printf("read_nand_cached: off %#x past end of flash\n",
+				       nand_cache_off);
 				return -1;
 			}
+
+			retlen = toread;
+			ret = mtd_read(mtd, nand_cache_off, toread,
+				       &retlen, nand_cache);
+			/* -EUCLEAN only reports bitflips the driver corrected. */
+			if ((ret < 0 && ret != -EUCLEAN) || retlen != toread) {
+				printf("read_nand_cached: error reading nand off %#x size %d bytes (ret %d, read %d)\n",
+				       nand_cache_off, (int)toread, ret, (int)retlen);
+				nand_cache_len = 0;
+				return -1;
+			}
+			nand_cache_len = toread;
 		}
-		cpy_bytes = nand_cache_off + retlen - (off + bytes_read);
+
+		cpy_bytes = nand_cache_off + nand_cache_len - pos;
 		if (cpy_bytes > size - bytes_read)
 			cpy_bytes = size - bytes_read;
-		memcpy(buf + bytes_read,
-		       nand_cache + off + bytes_read - nand_cache_off,
+		memcpy(buf + bytes_read, nand_cache + pos - nand_cache_off,
 		       cpy_bytes);
 		bytes_read += cpy_bytes;
 	}
@@ -681,6 +719,7 @@ jffs2_free_cache(struct part_info *part)
 		free_nodes(&pL->dir);
 		free(pL->readbuf);
 		free(pL);
+		part->jffs2_priv = NULL;
 	}
 }
 

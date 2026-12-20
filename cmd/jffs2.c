@@ -78,6 +78,9 @@
 #include <image.h>
 #include <malloc.h>
 #include <jffs2/jffs2.h>
+
+/* fs/jffs2/jffs2_1pass.c - drops the cached directory tree of a partition */
+extern void jffs2_free_cache(struct part_info *part);
 #include <linux/bug.h>
 #include <linux/list.h>
 #include <linux/ctype.h>
@@ -477,48 +480,77 @@ static struct part_info* jffs2_part_info(struct mtd_device *dev, unsigned int pa
 	return NULL;
 }
 
+#ifdef JFFS2_PART_SELECT
 /**
  * Point the JFFS2 commands at a new slice of the flash.
  *
  * The directory tree built by the first pass hangs off part->jffs2_priv and
  * survives between commands, so it has to be dropped when the slice moves -
  * otherwise "setenv jffs2part ..." would keep listing the previous volume.
- * The old buffer is deliberately leaked: a handful of KiB in a bootloader.
  */
 static void jffs2_set_slice(struct part_info *part, u64 offset, u64 size)
 {
-	if (part->offset != offset || part->size != size)
-		part->jffs2_priv = NULL;
+	if (part->offset == offset && part->size == size)
+		return;
+
+	/*
+	 * The tree is keyed by absolute flash offsets, so it describes the old
+	 * volume once the slice moves.  Free it (clears jffs2_priv itself) rather
+	 * than leak it - fs/jffs2 only looks at the pointer to decide whether a
+	 * rescan is needed.
+	 */
+#if defined(CONFIG_FS_JFFS2)
+	jffs2_free_cache(part);
+#else
+	part->jffs2_priv = NULL;
+#endif
 
 	part->offset = offset;
 	part->size = size;
 }
 
-#ifdef JFFS2_PART_SELECT
+
 /* mtd device that backs the JFFS2 partition (cmd-side copy of the lookup used
  * by fs/jffs2, which keeps its own static one). */
-static struct mtd_info *jffs2_backing_mtd(void)
+static struct mtd_info *jffs2_cmd_mtd_by_num(int num)
 {
-	struct mtdids *id = current_mtd_dev->id;
 	struct mtd_info *mtd = NULL;
 	int pos = 0;
+
+	mtd_for_each_device(mtd) {
+		if (mtd->index == num)
+			return mtd;
+	}
+	mtd_for_each_device(mtd) {
+		if (pos++ == num)
+			return mtd;
+	}
+
+	return NULL;
+}
+
+static struct mtd_info *jffs2_backing_mtd(void)
+{
+	struct mtdids *id;
+	struct mtd_info *mtd;
+
+	if (!current_mtd_dev || !current_mtd_dev->id)
+		return NULL;
+
+	id = current_mtd_dev->id;
 
 #if defined(CONFIG_CMD_NAND)
 	mtd = get_nand_dev_by_index(id->num);
 	if (mtd)
 		return mtd;
 #endif
-	mtd_probe_devices();
-	mtd_for_each_device(mtd) {
-		if (mtd->index == id->num)
-			return mtd;
-	}
-	mtd_for_each_device(mtd) {
-		if (pos++ == id->num)
-			return mtd;
+	mtd = jffs2_cmd_mtd_by_num(id->num);
+	if (!mtd) {
+		mtd_probe_devices();
+		mtd = jffs2_cmd_mtd_by_num(id->num);
 	}
 
-	return NULL;
+	return mtd;
 }
 
 /* Node holding the "partitions" container of the chip behind this JFFS2
