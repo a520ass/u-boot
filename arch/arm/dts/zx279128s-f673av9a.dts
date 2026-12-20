@@ -252,33 +252,47 @@
 	};
 
 	/*
-	 * Front-panel keys -- deliberately empty on this board.
+	 * Front-panel keys, from the stock BSP boardparam key table (the
+	 * F673AV9a profile's 97-entry GPIO table in the stock vmlinux; see the
+	 * openwrt tree, dts/zx279128s-zte-f673av9a.dts).  All three sit on
+	 * gpio0 and are active low:
 	 *
-	 * The node MUST stay "gpio-keys-polled" (and the same goes for any key
-	 * node added to the Linux tree): this GPIO block exports no irq_chip,
-	 * so an interrupt-driven key fails gpiod_to_irq(), and the stock BSP
-	 * resamples a whole bank from one shared handler, which storms the
-	 * line into an RCU stall.  Polling reads one bit per query.
+	 *   flat  2 = &gpio0 2   KEY_RESTORE  (reset)
+	 *   flat  1 = &gpio0 1   WPS_SW       (wps)
+	 *   flat  3 = &gpio0 3   WLAN_SW      (wlan)
 	 *
-	 * The F673AV9A key lines have not been measured yet, so no key is
-	 * declared here: "button list" is empty and the reset-key check in
-	 * board_late_init() simply reports "not pressed" (the no-system check
-	 * still works).  To fill it in: boot this build, run
+	 * MUST stay "gpio-keys-polled": this GPIO block exports no irq_chip, so
+	 * an interrupt-driven key fails gpiod_to_irq(), and the stock BSP
+	 * resamples a whole bank from one shared handler, which storms the line
+	 * into an RCU stall.
 	 *
-	 *	gpio status -a
-	 *
-	 * with the button released and again with it held, then declare the
-	 * line that flips 1 -> 0, for example
-	 *
-	 *	key-reset {
-	 *		label = "reset";
-	 *		gpios = <&gpio3 14 GPIO_ACTIVE_LOW>;
-	 *		linux,code = <KEY_RESTART>;
-	 *		debounce-interval = <60>;
-	 *	};
+	 * LEDs for reference (U-Boot has no LED framework, so they are not
+	 * described here): LAN1..4 56..59, PON 41, LOS 8, POWER 40, WLAN 12,
+	 * WPS 60, USB 51 -- all active low.
 	 */
 	keys {
 		compatible = "gpio-keys-polled";
 		poll-interval = <50>;
+
+		key-reset {
+			label = "reset";
+			gpios = <&gpio0 2 GPIO_ACTIVE_LOW>;	/* flat GPIO 2 */
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		key-wps {
+			label = "wps";
+			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;	/* flat GPIO 1 */
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+
+		key-wlan {
+			label = "wlan";
+			gpios = <&gpio0 3 GPIO_ACTIVE_LOW>;	/* flat GPIO 3 */
+			linux,code = <KEY_RFKILL>;
+			debounce-interval = <60>;
+		};
 	};
 };
