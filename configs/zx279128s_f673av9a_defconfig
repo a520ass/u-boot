@@ -42,6 +42,12 @@ CONFIG_BOOTARGS="console=ttyAMA0,115200n8 earlycon=zteuart,0x94404000"
 CONFIG_BOOTSTD_DEFAULTS=y
 CONFIG_CMD_BOOTFLOW=y
 
+# Console / boot command: drop into the web recovery console when there is no
+# bootable system or the reset key is held -- identical logic to the GM630.
+CONFIG_USE_BOOTCOMMAND=y
+CONFIG_BOOTCOMMAND="if test x${recovery_forced} = x1; then run web_recovery; fi; if test x${boot_production} != x; then run boot_production; fi; run web_recovery"
+CONFIG_BOARD_LATE_INIT=y
+
 # Legacy uImage support (the stock loader boots us with bootm)
 CONFIG_LEGACY_IMAGE_FORMAT=y
 CONFIG_CMD_BOOTM=y
@@ -92,6 +98,16 @@ CONFIG_DM_ETH=y
 CONFIG_DM_MDIO=y
 CONFIG_PHYLIB=y
 CONFIG_ZX279128S_GMAC=y
+
+# GPIO buttons: the ZTE GPIO controller plus the key polled in board_late_init()
+# and the "button"/"gpio" console commands.
+CONFIG_DM_GPIO=y
+CONFIG_ZX279128S_GPIO=y
+CONFIG_BUTTON=y
+CONFIG_BUTTON_GPIO=y
+CONFIG_CMD_BUTTON=y
+CONFIG_CMD_GPIO=y
+CONFIG_CMD_GPIO_READ=y
 
 CONFIG_CMD_NET=y
 CONFIG_CMD_PING=y

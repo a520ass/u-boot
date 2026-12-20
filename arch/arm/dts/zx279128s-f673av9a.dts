@@ -16,6 +16,9 @@
 
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+
 / {
 	model = "ZTE F673AV9A";
 	compatible = "zte,f673av9a", "zte,zx279128s";
@@ -193,5 +196,89 @@
 				reg = <13>;
 			};
 		};
+
+		/* ZTE ZX279128S GPIO: six banks of 16 lines, one 0x40 register
+		 * block each at 0x94407000 + bank * 0x40.  Per bank:
+		 *   0x00 dir (1 = output), 0x14 data, 0x18 set, 0x1c clear.
+		 * Flat GPIO = bank * 16 + pin.  The driver opens the bank's
+		 * register clock gate (LSP0 CRM + 0x1c, bit 0) in probe. */
+		gpio0: gpio@94407000 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407000 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio1: gpio@94407040 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407040 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio2: gpio@94407080 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407080 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio3: gpio@944070c0 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x944070c0 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio4: gpio@94407100 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407100 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+
+		gpio5: gpio@94407140 {
+			compatible = "zte,zx279128s-gpio";
+			reg = <0x94407140 0x40>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			status = "okay";
+		};
+	};
+
+	/*
+	 * Front-panel keys -- deliberately empty on this board.
+	 *
+	 * The node MUST stay "gpio-keys-polled" (and the same goes for any key
+	 * node added to the Linux tree): this GPIO block exports no irq_chip,
+	 * so an interrupt-driven key fails gpiod_to_irq(), and the stock BSP
+	 * resamples a whole bank from one shared handler, which storms the
+	 * line into an RCU stall.  Polling reads one bit per query.
+	 *
+	 * The F673AV9A key lines have not been measured yet, so no key is
+	 * declared here: "button list" is empty and the reset-key check in
+	 * board_late_init() simply reports "not pressed" (the no-system check
+	 * still works).  To fill it in: boot this build, run
+	 *
+	 *	gpio status -a
+	 *
+	 * with the button released and again with it held, then declare the
+	 * line that flips 1 -> 0, for example
+	 *
+	 *	key-reset {
+	 *		label = "reset";
+	 *		gpios = <&gpio3 14 GPIO_ACTIVE_LOW>;
+	 *		linux,code = <KEY_RESTART>;
+	 *		debounce-interval = <60>;
+	 *	};
+	 */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <50>;
 	};
 };

@@ -246,8 +246,9 @@ out:
 
 /*
  * The front-panel reset button, described by the "keys" node in the device
- * tree (gpio-keys-polled, gpio1 line 0, active low).  button-gpio already
- * applies the active-low polarity, so a held button reads as BUTTON_ON.
+ * tree (gpio-keys-polled, see the keys node of each board).  button-gpio
+ * already applies the active-low polarity, so a held button reads as
+ * BUTTON_ON.
  * A missing node or driver simply reports "not pressed".
  */
 #define RECOVERY_BUTTON_SAMPLES	4
@@ -281,8 +282,13 @@ static bool recovery_button_held(void)
  * recovery_forced (in RAM only, so it is re-evaluated on every boot) makes
  * bootcmd skip boot_production and go to "run web_recovery" instead.
  */
+static const char *const kernel_slots[] = { "kernel0", "kernel1", "kernel2" };
+
 int board_late_init(void)
 {
+	bool has_system = false;
+	int i;
+
 	if (env_get("recovery_forced"))
 		return 0;
 
@@ -293,8 +299,23 @@ int board_late_init(void)
 	}
 
 	mtd_probe_devices();
-	if (!slot_has_uimage("kernel0") && !slot_has_uimage("kernel1")) {
-		puts("No uImage in kernel0/kernel1: starting web recovery.\n");
+
+	/*
+	 * Both boards keep the stock kernel inside a ZTE gen-B header in a
+	 * "kernelN" partition, but the numbering differs: the GM630 has
+	 * kernel0/kernel1, the F673AV9A has kernel1/kernel2.  Probe the union
+	 * and treat any hit as a bootable system; a missing partition simply
+	 * reports false through get_mtd_device_nm().
+	 */
+	for (i = 0; i < ARRAY_SIZE(kernel_slots); i++) {
+		if (slot_has_uimage(kernel_slots[i])) {
+			has_system = true;
+			break;
+		}
+	}
+
+	if (!has_system) {
+		puts("No uImage in any kernel slot: starting web recovery.\n");
 		env_set("recovery_forced", "1");
 	}
 

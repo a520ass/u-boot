@@ -251,7 +251,7 @@
 		 * block each at 0x94407000 + bank * 0x40.  Per bank:
 		 *   0x00 dir (1 = output), 0x14 data, 0x18 set, 0x1c clear.
 		 * Flat GPIO = bank * 16 + pin, so the reset button on flat
-		 * GPIO 16 is line 0 of gpio1.  The driver opens the bank's
+		 * GPIO 62 is line 14 of gpio3.  The driver opens the bank's
 		 * register clock gate (LSP0 CRM + 0x1c, bit 0) in probe. */
 		gpio0: gpio@94407000 {
 			compatible = "zte,zx279128s-gpio";
