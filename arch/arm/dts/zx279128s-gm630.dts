@@ -304,7 +304,16 @@
 
 	/*
 	 * Front-panel buttons, all active low and all pulled up on the board.
-	 * U-Boot has no input daemon, so button-gpio samples them on demand:
+	 *
+	 * MUST stay "gpio-keys-polled".  The ZTE GPIO block (gpio-zx279128s.c)
+	 * exports no irq_chip at all, and the stock 4.1.25 BSP drives every
+	 * line through one shared handler that resamples the whole bank.  Any
+	 * interrupt-driven key node either fails to probe (gpiod_to_irq()
+	 * returns an error) or, on the BSP side, storms the shared line badly
+	 * enough to trip an RCU stall.  Polling reads one bit per query and
+	 * cannot do either.
+	 *
+	 * U-Boot has no input daemon either, so button-gpio samples on demand:
 	 * board_late_init() asks for "reset" and drops into the web recovery
 	 * console while it is held.  poll-interval and debounce-interval are
 	 * Linux-only hints and are ignored here.

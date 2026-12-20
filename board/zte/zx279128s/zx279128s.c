@@ -250,16 +250,30 @@ out:
  * applies the active-low polarity, so a held button reads as BUTTON_ON.
  * A missing node or driver simply reports "not pressed".
  */
+#define RECOVERY_BUTTON_SAMPLES	4
+#define RECOVERY_BUTTON_GAP_MS	10
+
+/*
+ * Polled, never interrupt driven: the ZTE GPIO block has no irq_chip, and a
+ * shared-line handler over it is what trips the RCU stall.  Four samples
+ * 10 ms apart reject a bouncing or still-ramping supply pin at power on.
+ */
 static bool recovery_button_held(void)
 {
 	struct udevice *dev;
-	int ret;
+	int i, ret;
 
 	ret = button_get_by_label("reset", &dev);
 	if (ret)
 		return false;
 
-	return button_get_state(dev) == BUTTON_ON;
+	for (i = 0; i < RECOVERY_BUTTON_SAMPLES; i++) {
+		if (button_get_state(dev) != BUTTON_ON)
+			return false;
+		mdelay(RECOVERY_BUTTON_GAP_MS);
+	}
+
+	return true;
 }
 
 /*
