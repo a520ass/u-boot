@@ -475,16 +475,45 @@ static struct part_info* jffs2_part_info(struct mtd_device *dev, unsigned int pa
 }
 
 /**
+ * Point the JFFS2 commands at a new slice of the flash.
+ *
+ * The directory tree built by the first pass hangs off part->jffs2_priv and
+ * survives between commands, so it has to be dropped when the slice moves -
+ * otherwise "setenv jffs2part ..." would keep listing the previous volume.
+ * The old buffer is deliberately leaked: a handful of KiB in a bootloader.
+ */
+static void jffs2_set_slice(struct part_info *part, u64 offset, u64 size)
+{
+	if (part->offset != offset || part->size != size)
+		part->jffs2_priv = NULL;
+
+	part->offset = offset;
+	part->size = size;
+}
+
+/**
  * Select the MTD partition the JFFS2 commands operate on.
  *
  * The target is chosen in this order:
  *
- *   1. environment variable "jffs2part" - the label of any partition the MTD
- *      layer knows about (the device-tree "fixed-partitions" children, i.e.
- *      the same names "mtd list" prints):
+ *   1. environment variable "jffs2part", in either of two forms:
  *
- *          setenv jffs2part wlan-fs
- *          fsls /
+ *      a) the label of any partition the MTD layer knows about (the
+ *         device-tree "fixed-partitions" children, i.e. the same names
+ *         "mtd list" prints):
+ *
+ *             setenv jffs2part wlan-fs
+ *             fsls /
+ *
+ *      b) a raw slice "0xOFFSET[:0xSIZE]", for volumes that no partition
+ *         describes - the F673AV9A kernel container sits at 0x20000, and
+ *         its JFFS2 volume inside holds the uImage as a file:
+ *
+ *             setenv jffs2part 0x20000:0x20000
+ *             fsls /
+ *
+ *         SIZE defaults to CONFIG_JFFS2_PART_SIZE and is clamped to the end
+ *         of the flash.
  *
  *   2. CONFIG_JFFS2_DEFAULT_PART, when the board defines it (the GM630 points
  *      it at "usercfg").  It goes through the same MTD lookup, so the offset
@@ -515,8 +544,55 @@ static int jffs2_part_select(struct part_info *part)
 #endif
 
 	if (!name || !*name) {
-		part->offset = CONFIG_JFFS2_PART_OFFSET;
-		part->size = CONFIG_JFFS2_PART_SIZE;
+		jffs2_set_slice(part, CONFIG_JFFS2_PART_OFFSET,
+				CONFIG_JFFS2_PART_SIZE);
+		return 0;
+	}
+
+	/* "0xOFFSET[:0xSIZE]" selects a raw slice of the flash. */
+	if (isdigit((unsigned char)name[0]) ||
+	    (name[0] == '0' && (name[1] == 'x' || name[1] == 'X'))) {
+		char *slice = (char *)name;
+		char *end;
+		u64 offset, size, dev_size;
+
+		offset = hextoul(slice, &end);
+		if (end == slice) {
+			printf("JFFS2: bad offset in jffs2part='%s'\n", name);
+			return -EINVAL;
+		}
+		size = CONFIG_JFFS2_PART_SIZE;
+		if (*end == ':') {
+			const char *sz = end + 1;
+
+			size = hextoul(sz, &end);
+			if (end == sz) {
+				printf("JFFS2: bad size in jffs2part='%s'\n", name);
+				return -EINVAL;
+			}
+		}
+		if (*end) {
+			printf("JFFS2: junk after jffs2part='%s'\n", name);
+			return -EINVAL;
+		}
+		if (!size) {
+			printf("JFFS2: zero size in jffs2part='%s'\n", name);
+			return -EINVAL;
+		}
+
+		dev_size = (part->dev && part->dev->id) ? part->dev->id->size : 0;
+		if (dev_size && offset >= dev_size) {
+			printf("JFFS2: offset 0x%llx past end of flash (0x%llx)\n",
+			       (unsigned long long)offset,
+			       (unsigned long long)dev_size);
+			return -EINVAL;
+		}
+		if (dev_size && offset + size > dev_size)
+			size = dev_size - offset;
+
+		jffs2_set_slice(part, offset, size);
+		printf("JFFS2: raw slice offset 0x%llx size 0x%llx (jffs2part)\n",
+		       (unsigned long long)offset, (unsigned long long)size);
 		return 0;
 	}
 
@@ -538,8 +614,8 @@ static int jffs2_part_select(struct part_info *part)
 		printf("JFFS2: default partition '%s' not found, using 0x%x+0x%x\n",
 		       name, CONFIG_JFFS2_PART_OFFSET,
 		       CONFIG_JFFS2_PART_SIZE);
-		part->offset = CONFIG_JFFS2_PART_OFFSET;
-		part->size = CONFIG_JFFS2_PART_SIZE;
+		jffs2_set_slice(part, CONFIG_JFFS2_PART_OFFSET,
+				CONFIG_JFFS2_PART_SIZE);
 		return 0;
 	}
 
@@ -549,8 +625,7 @@ static int jffs2_part_select(struct part_info *part)
 	for (parent = mtd->parent; parent; parent = parent->parent)
 		offset += parent->offset;
 
-	part->offset = (u32)offset;
-	part->size = (u32)mtd->size;
+	jffs2_set_slice(part, offset, mtd->size);
 	printf("JFFS2: using MTD partition '%s' (offset 0x%llx, size 0x%llx)%s\n",
 	       mtd->name, (unsigned long long)offset,
 	       (unsigned long long)mtd->size,
