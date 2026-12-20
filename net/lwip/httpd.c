@@ -29,6 +29,7 @@
 #include <asm/unaligned.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
+#include <linux/kconfig.h>
 #include <linux/libfdt.h>
 #include <linux/mtd/mtd.h>
 #include <lwip/apps/fs.h>
@@ -48,6 +49,25 @@ DECLARE_GLOBAL_DATA_PTR;
 #define HTTPD_DATA_VOLUME	"rootfs_data"
 #define HTTPD_STAGING_VOLUME	"fit.new"
 #define HTTPD_SYSUPGRADE_KERNEL_PART	"kernel1"
+
+/*
+ * Both boards keep the kernel in "kernel1" and the squashfs in the "rootfs"
+ * volume of "ubi_data", but the kernel container differs (platform.sh):
+ *
+ *   GM630     ZTE gen-B slot header, uImage at 0x1e0
+ *   F673AV9A  ZTE 512-byte head, then a JFFS2 volume at 0x20000 holding the
+ *             file "0uImage" that the loader extracts by name
+ *
+ * Validating one board's marker on the other would reject every good image,
+ * so the offset under test is a build-time choice.
+ */
+#define HTTPD_SLOT_MARKER_LEN	16
+#if IS_ENABLED(CONFIG_TARGET_ZX279128S_F673AV9A)
+#define HTTPD_KERNEL_JFFS2_OFFSET	0x20000
+#else
+#define HTTPD_KERNEL_UIMAGE_OFFSET	0x1e0
+#define HTTPD_KERNEL_UIMAGE_MAGIC	0x27051956
+#endif
 #define HTTPD_ROOTFS_MIN_SIZE	(16 * 1024 * 1024)
 #define HTTPD_RECOVERY_LAYOUT	"airoha,an758x-recovery-layout"
 #define HTTPD_BOARD_DATA_MAX	4
@@ -1792,8 +1812,9 @@ static int run_board_data_update(void)
  * platform.sh for this board:
  *
  *   - the sysupgrade tar carries sysupgrade-<board>/kernel and .../root
- *   - "kernel" is a ZTE gen-B slot header with the uImage at 0x1e0 behind it
- *     and is written verbatim into the kernel1 MTD slot
+ *   - "kernel" is written verbatim into the kernel1 MTD slot; its container
+ *     differs per board: a gen-B header with the uImage at 0x1e0 on the GM630,
+ *     a 512-byte head with a JFFS2 volume at 0x20000 on the F673AV9A
  *   - "root" is a squashfs and goes into the "rootfs" volume of a freshly
  *     formatted UBI container on "ubi_data"
  *
@@ -1889,12 +1910,27 @@ static int run_sysupgrade(void)
 	kernel = tar + image.kernel_offset;
 	root = tar + image.root_offset;
 
-	if (image.kernel_size < 0x1e0 + 4 ||
-	    memcmp(kernel, gen_b_marker, sizeof(gen_b_marker)) ||
-	    get_unaligned_be32(kernel + 0x1e0) != 0x27051956) {
-		puts("Kernel is not a ZTE gen-B slot image with a uImage behind its header.\n");
+	if (image.kernel_size < 0x200 ||
+	    memcmp(kernel, gen_b_marker, sizeof(gen_b_marker))) {
+		puts("Kernel is not a ZTE slot image (16-byte marker missing).\n");
 		goto out_unmap;
 	}
+#if IS_ENABLED(CONFIG_TARGET_ZX279128S_F673AV9A)
+	/* The kernel hides inside a JFFS2 volume; 0x1e0 is header area. */
+	if (image.kernel_size < HTTPD_KERNEL_JFFS2_OFFSET + 2 ||
+	    kernel[HTTPD_KERNEL_JFFS2_OFFSET] != 0x85 ||
+	    kernel[HTTPD_KERNEL_JFFS2_OFFSET + 1] != 0x19) {
+		puts("Kernel has no JFFS2 volume at 0x20000; this board boots the 0uImage inside it.\n");
+		goto out_unmap;
+	}
+#else
+	if (image.kernel_size < HTTPD_KERNEL_UIMAGE_OFFSET + 4 ||
+	    get_unaligned_be32(kernel + HTTPD_KERNEL_UIMAGE_OFFSET) !=
+			HTTPD_KERNEL_UIMAGE_MAGIC) {
+		puts("Kernel has no uImage at 0x1e0 behind its slot header.\n");
+		goto out_unmap;
+	}
+#endif
 	if (image.root_size < 4 ||
 	    (memcmp(root, "hsqs", 4) && memcmp(root, "sqsh", 4))) {
 		puts("Root filesystem is not squashfs.\n");

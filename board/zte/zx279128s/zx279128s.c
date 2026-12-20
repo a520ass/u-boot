@@ -21,6 +21,7 @@
 #include <asm/unaligned.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
+#include <linux/kconfig.h>
 #include <linux/err.h>
 
 DECLARE_GLOBAL_DATA_PTR;
@@ -212,16 +213,27 @@ void reset_cpu(void)
 }
 
 /*
- * The vendor boot chain accepts either NAND slot, and both carry the same
- * layout: a 512-byte gen-B header with the uImage at 0x1e0.  A slot without
- * the uImage magic is empty or half-written, so if neither slot has one there
- * is nothing this board can boot on its own.
+ * The vendor boot chain accepts either NAND slot.  Every image starts with the
+ * same 16-byte ZTE marker, but what sits behind it differs per board (see
+ * platform.sh in the openwrt tree):
+ *
+ *   GM630     a gen-B slot header with the uImage at 0x1e0, booted by bootm
+ *   F673AV9A  a 512-byte head followed by a JFFS2 volume at 0x20000 that holds
+ *             the file "0uImage", which the loader extracts by name
+ *
+ * So 0x1e0 carries an uImage magic on one board and JFFS2 area on the other;
+ * each board has to test its own marker or it would call a good system empty
+ * (and drop into the web console on every boot).
  */
 #define SLOT_HEADER_LEN		0x200
 #define SLOT_UIMAGE_OFFSET	0x1e0
 #define SLOT_UIMAGE_MAGIC	0x27051956
+static const u8 slot_marker[16] = {
+	0x99, 0x99, 0x99, 0x99, 0x44, 0x44, 0x44, 0x44,
+	0x55, 0x55, 0x55, 0x55, 0xaa, 0xaa, 0xaa, 0xaa,
+};
 
-static bool slot_has_uimage(const char *part)
+static bool slot_has_image(const char *part)
 {
 	struct mtd_info *mtd = get_mtd_device_nm(part);
 	size_t len = SLOT_HEADER_LEN;
@@ -235,9 +247,17 @@ static bool slot_has_uimage(const char *part)
 	if (!buf)
 		goto out;
 	ret = mtd_read(mtd, 0, len, &len, buf);
-	if (!ret && len > SLOT_UIMAGE_OFFSET + 4)
-		found = get_unaligned_be32(buf + SLOT_UIMAGE_OFFSET) ==
-			SLOT_UIMAGE_MAGIC;
+	if (!ret) {
+		if (IS_ENABLED(CONFIG_TARGET_ZX279128S_F673AV9A)) {
+			/* The kernel is not at a fixed offset: only the head tells. */
+			found = len >= sizeof(slot_marker) &&
+				!memcmp(buf, slot_marker, sizeof(slot_marker));
+		} else {
+			found = len > SLOT_UIMAGE_OFFSET + 4 &&
+				get_unaligned_be32(buf + SLOT_UIMAGE_OFFSET) ==
+					SLOT_UIMAGE_MAGIC;
+		}
+	}
 	free(buf);
 out:
 	put_mtd_device(mtd);
@@ -308,7 +328,7 @@ int board_late_init(void)
 	 * reports false through get_mtd_device_nm().
 	 */
 	for (i = 0; i < ARRAY_SIZE(kernel_slots); i++) {
-		if (slot_has_uimage(kernel_slots[i])) {
+		if (slot_has_image(kernel_slots[i])) {
 			has_system = true;
 			break;
 		}
