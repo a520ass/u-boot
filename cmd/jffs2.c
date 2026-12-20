@@ -103,6 +103,9 @@
 	CONFIG_IS_ENABLED(DM)
 #define JFFS2_PART_SELECT
 #include <mtd.h>
+#include <dm.h>
+#include <dm/ofnode.h>
+#include <linux/mtd/partitions.h>
 #endif
 
 /* enable/disable debugging messages */
@@ -491,6 +494,132 @@ static void jffs2_set_slice(struct part_info *part, u64 offset, u64 size)
 	part->size = size;
 }
 
+#ifdef JFFS2_PART_SELECT
+/* mtd device that backs the JFFS2 partition (cmd-side copy of the lookup used
+ * by fs/jffs2, which keeps its own static one). */
+static struct mtd_info *jffs2_backing_mtd(void)
+{
+	struct mtdids *id = current_mtd_dev->id;
+	struct mtd_info *mtd = NULL;
+	int pos = 0;
+
+#if defined(CONFIG_CMD_NAND)
+	mtd = get_nand_dev_by_index(id->num);
+	if (mtd)
+		return mtd;
+#endif
+	mtd_probe_devices();
+	mtd_for_each_device(mtd) {
+		if (mtd->index == id->num)
+			return mtd;
+	}
+	mtd_for_each_device(mtd) {
+		if (pos++ == id->num)
+			return mtd;
+	}
+
+	return NULL;
+}
+
+/* Node holding the "partitions" container of the chip behind this JFFS2
+ * partition, or an invalid node when there is none. */
+static ofnode jffs2_parts_node(void)
+{
+	struct mtd_info *mtd = jffs2_backing_mtd();
+	ofnode node, parts;
+
+	if (!mtd)
+		return ofnode_null();
+
+	node = mtd->dev ? dev_ofnode(mtd->dev) : mtd->flash_node;
+	if (!ofnode_valid(node))
+		return ofnode_null();
+
+	parts = ofnode_find_subnode(node, "partitions");
+	if (!ofnode_valid(parts) ||
+	    !ofnode_device_is_compatible(parts, "fixed-partitions"))
+		return ofnode_null();
+
+	return parts;
+}
+
+/**
+ * Resolve a partition label straight from the device tree.
+ *
+ * The MTD layer only turns fixed-partitions into mtd devices when it manages
+ * to parse them; if it did not, "mtd list" shows a bare "spi-nand0" and
+ * get_mtd_device_nm() finds nothing.  Reading the label from the very node
+ * that describes the chip works either way.
+ */
+static int jffs2_dt_part_lookup(const char *label, u64 *poff, u64 *psize)
+{
+	struct mtd_info *mtd = jffs2_backing_mtd();
+	ofnode parts, child;
+	u64 base;
+
+	parts = jffs2_parts_node();
+	if (!ofnode_valid(parts))
+		return -ENODEV;
+
+	base = mtd ? mtd->offset : 0;
+
+	ofnode_for_each_subnode(child, parts) {
+		const char *name = ofnode_read_string(child, "label");
+		fdt_addr_t offset;
+		fdt_size_t size;
+
+		if (!name)
+			name = ofnode_read_string(child, "name");
+		if (!name || strcmp(name, label))
+			continue;
+
+		offset = ofnode_get_addr_size_index_notrans(child, 0, &size);
+		if (offset == FDT_ADDR_T_NONE)
+			return -ENODEV;
+		if (size == MTDPART_SIZ_FULL)
+			size = mtd->size - offset;
+
+		*poff = base + offset;
+		*psize = size;
+		return 0;
+	}
+
+	return -ENODEV;
+}
+
+/* "jffs2part=?" - print the labels this chip advertises. */
+static void jffs2_dt_list_parts(void)
+{
+	ofnode parts, child;
+	int n = 0;
+
+	parts = jffs2_parts_node();
+	if (!ofnode_valid(parts)) {
+		printf("JFFS2: no fixed-partitions node for this chip; use 0xOFFSET[:0xSIZE]\n");
+		return;
+	}
+
+	printf("JFFS2: partitions in the device tree:\n");
+	ofnode_for_each_subnode(child, parts) {
+		const char *name = ofnode_read_string(child, "label");
+		fdt_addr_t offset;
+		fdt_size_t size;
+
+		if (!name)
+			name = ofnode_read_string(child, "name");
+		offset = ofnode_get_addr_size_index_notrans(child, 0, &size);
+		if (!name || offset == FDT_ADDR_T_NONE)
+			continue;
+		printf("  %-12s offset 0x%llx size 0x%llx\n", name,
+		       (unsigned long long)offset, (unsigned long long)size);
+		n++;
+	}
+
+	if (!n)
+		printf("  (none)\n");
+}
+#endif /* JFFS2_PART_SELECT */
+
 /**
  * Select the MTD partition the JFFS2 commands operate on.
  *
@@ -603,10 +732,29 @@ static int jffs2_part_select(struct part_info *part)
 		probed = true;
 	}
 
+	if (!strcmp(name, "?")) {
+		jffs2_dt_list_parts();
+		printf("JFFS2: pick one with \"setenv jffs2part <label>\" (nothing selected yet)\n");
+		return -EINVAL;
+	}
+
 	mtd = get_mtd_device_nm(name);
 	if (IS_ERR(mtd)) {
+		u64 dt_off, dt_size;
+
+		/* The MTD layer may not have registered the children at all;
+		 * read the label from the device tree instead. */
+		if (jffs2_dt_part_lookup(name, &dt_off, &dt_size) == 0) {
+			jffs2_set_slice(part, dt_off, dt_size);
+			printf("JFFS2: partition '%s' from device tree (offset 0x%llx, size 0x%llx)%s\n",
+			       name, (unsigned long long)dt_off,
+			       (unsigned long long)dt_size,
+			       from_env ? "" : " [default]");
+			return 0;
+		}
+
 		if (from_env) {
-			printf("JFFS2: no MTD partition named '%s' (see \"mtd list\")\n",
+			printf("JFFS2: no partition named '%s'; try \"setenv jffs2part ?\"\n",
 			       name);
 			return -ENODEV;
 		}
