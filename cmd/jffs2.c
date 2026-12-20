@@ -587,37 +587,6 @@ static int jffs2_dt_part_lookup(const char *label, u64 *poff, u64 *psize)
 	return -ENODEV;
 }
 
-/* "jffs2part=?" - print the labels this chip advertises. */
-static void jffs2_dt_list_parts(void)
-{
-	ofnode parts, child;
-	int n = 0;
-
-	parts = jffs2_parts_node();
-	if (!ofnode_valid(parts)) {
-		printf("JFFS2: no fixed-partitions node for this chip; use 0xOFFSET[:0xSIZE]\n");
-		return;
-	}
-
-	printf("JFFS2: partitions in the device tree:\n");
-	ofnode_for_each_subnode(child, parts) {
-		const char *name = ofnode_read_string(child, "label");
-		fdt_addr_t offset;
-		fdt_size_t size;
-
-		if (!name)
-			name = ofnode_read_string(child, "name");
-		offset = ofnode_get_addr_size_index_notrans(child, 0, &size);
-		if (!name || offset == FDT_ADDR_T_NONE)
-			continue;
-		printf("  %-12s offset 0x%llx size 0x%llx\n", name,
-		       (unsigned long long)offset, (unsigned long long)size);
-		n++;
-	}
-
-	if (!n)
-		printf("  (none)\n");
-}
 #endif /* JFFS2_PART_SELECT */
 
 /**
@@ -664,7 +633,6 @@ static int jffs2_part_select(struct part_info *part)
 	const char *name = env_name;
 	bool from_env = env_name && *env_name;
 	struct mtd_info *mtd, *parent;
-	static bool probed;
 	u64 offset;
 
 #ifdef CONFIG_JFFS2_DEFAULT_PART
@@ -725,18 +693,11 @@ static int jffs2_part_select(struct part_info *part)
 		return 0;
 	}
 
-	/* Device-tree partitions are only created once the MTD layer probes
-	 * them (normally done by the "mtd" command on demand). */
-	if (!probed) {
-		mtd_probe_devices();
-		probed = true;
-	}
-
-	if (!strcmp(name, "?")) {
-		jffs2_dt_list_parts();
-		printf("JFFS2: pick one with \"setenv jffs2part <label>\" (nothing selected yet)\n");
-		return -EINVAL;
-	}
+	/* Device-tree partitions only exist once the MTD layer has probed them.
+	 * Try on every command: the first attempt can be a no-op (mtd_probe_devices()
+	 * bails out while mtdparts/mtdids are still unset), and latching that with
+	 * a static flag made "fsls" depend on whether "mtd list" ran first. */
+	mtd_probe_devices();
 
 	mtd = get_mtd_device_nm(name);
 	if (IS_ERR(mtd)) {
@@ -754,7 +715,7 @@ static int jffs2_part_select(struct part_info *part)
 		}
 
 		if (from_env) {
-			printf("JFFS2: no partition named '%s'; try \"setenv jffs2part ?\"\n",
+			printf("JFFS2: no partition named '%s' (see \"mtd list\")\n",
 			       name);
 			return -ENODEV;
 		}
