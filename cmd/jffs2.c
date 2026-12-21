@@ -278,18 +278,35 @@ static int mtd_id_parse(const char *id, const char **ret_id, u8 *dev_type, u8 *d
  *
  * Return: sector size
  */
+static struct mtd_info *jffs2_cmd_mtd_by_num(int num);
+
 static inline u32 get_part_sector_size_nand(struct mtdids *id)
 {
-#if defined(CONFIG_JFFS2_NAND) && defined(CONFIG_CMD_NAND)
 	struct mtd_info *mtd;
 
+#if defined(CONFIG_CMD_NAND)
 	mtd = get_nand_dev_by_index(id->num);
-
-	return mtd->erasesize;
-#else
-	BUG();
-	return 0;
+	if (mtd)
+		return mtd->erasesize;
 #endif
+
+	/*
+	 * SPI-NAND never fills the legacy nand_info[] table and does not need
+	 * CONFIG_CMD_NAND at all, so the upstream "#if JFFS2_NAND && CMD_NAND
+	 * else BUG()" ends in BUG() on such boards (fsls dies right away).
+	 * Ask the MTD layer by index instead.
+	 */
+#if defined(CONFIG_JFFS2_NAND) && defined(CONFIG_MTD)
+	mtd = jffs2_cmd_mtd_by_num(id->num);
+	if (!mtd) {
+		mtd_probe_devices();
+		mtd = jffs2_cmd_mtd_by_num(id->num);
+	}
+	if (mtd)
+		return mtd->erasesize;
+#endif
+
+	return 0;
 }
 
 static inline u32 get_part_sector_size_nor(struct mtdids *id, struct part_info *part)
