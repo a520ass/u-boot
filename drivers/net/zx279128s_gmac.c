@@ -857,8 +857,10 @@ static void zx_phy_hard_reset(struct zx_gmac_priv *priv)
 
 	/* A ZX5201 needs ~100 ms after BMCR.RESET before it accepts writes.
 	 * CFG_SYS_TIMER_RATE is declared at 500 MHz while the counter really
-	 * runs at ~100 MHz, so mdelay(50) is ~250 ms of real time here. */
-	mdelay(50);
+	 * runs at ~100 MHz, so mdelay(100) is ~500 ms of real time here.
+	 * Generous on purpose: a PHY that is still booting silently drops the
+	 * config_init() writes that follow. */
+	mdelay(100);
 	zx_phy_kick_aneg(priv);
 }
 
@@ -924,8 +926,15 @@ static int zx_gmac_start(struct udevice *dev)
 	 * longer budget than a warm one, where the link is already up and the
 	 * first poll returns immediately.  Only one egress port is ever
 	 * needed, so stop as soon as some port has link AND has finished
-	 * auto-negotiation (BMSR bit 5). */
-	if (!zx_wait_link(priv, priv->aneg_retries ? 40 : 120) &&
+	 * auto-negotiation (BMSR bit 5).
+	 *
+	 * 260 polls = ~13 s of real time.  The old 120 (~6 s) was measured to
+	 * be too short on a 100M link: ANEG had not finished, the failure
+	 * path hard-reset the PHYs, and BMCR.RESET restarted ANEG from zero -
+	 * so every attempt ran out of budget again and the recovery console
+	 * never came up, while a third attempt without a reset linked within
+	 * 2 s.  Do not shrink this without measuring. */
+	if (!zx_wait_link(priv, priv->aneg_retries ? 80 : 260) &&
 	    priv->aneg_retries < 2) {
 		/* Nothing came up: reset the PHYs and arm ANEG again, then give
 		 * them a second full budget.  Done at most twice per boot so a
@@ -934,7 +943,7 @@ static int zx_gmac_start(struct udevice *dev)
 		printf("zx_gmac: no link yet, resetting PHY and re-arming ANEG (%d/2)\n",
 		       priv->aneg_retries);
 		zx_phy_hard_reset(priv);
-		zx_wait_link(priv, 120);
+		zx_wait_link(priv, 260);
 	}
 
 	/* Egress port: the switch does NOT forward between ports; every
@@ -979,8 +988,14 @@ static int zx_gmac_start(struct udevice *dev)
 			       (bmsr & ZX_BMSR_ANEGCOMPLETE) ? "ANEG done" :
 							       "ANEG pending");
 		} else {
-			printf("zx_gmac: port%d (PHY%d) no link (ANEG pending)\n",
-			       zx_phy_port[i], zx_phy_addr[i]);
+			if (bmsr < 0)
+				printf("zx_gmac: port%d (PHY%d) no link, MDIO read failed\n",
+				       zx_phy_port[i], zx_phy_addr[i]);
+			else
+				printf("zx_gmac: port%d (PHY%d) no link (BMSR=0x%04x, ANEG %s)\n",
+				       zx_phy_port[i], zx_phy_addr[i], bmsr,
+				       (bmsr & ZX_BMSR_ANEGCOMPLETE) ? "done" :
+								      "pending");
 		}
 	}
 
