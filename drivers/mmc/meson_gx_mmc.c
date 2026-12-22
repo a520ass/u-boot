@@ -7,6 +7,7 @@
 #include <cpu_func.h>
 #include <dm.h>
 #include <fdtdec.h>
+#include <log.h>
 #include <malloc.h>
 #include <pwrseq.h>
 #include <mmc.h>
@@ -53,42 +54,24 @@ static void meson_mmc_config_clock(struct mmc *mmc)
 
 	/* TOFIX This should use the proper clock taken from DT */
 
-/* 方法1：通过version字段判断卡类型 */
-    int is_sd_card = (mmc->version & SD_VERSION_SD) ? 1 : 0;
-    int is_mmc_card = (mmc->version & MMC_VERSION_MMC) ? 1 : 0;
-    
-    /* 方法2：也可以通过scr[0]判断，但需要先读取SCR */
-    
-    printf("meson-mmc: version=0x%x, clock=%u Hz\n", 
-           mmc->version, mmc->clock);
+	/*
+	 * Use the 24MHz source at or below 24MHz (div = 1), otherwise use
+	 * the 1GHz source (SD_EMMC_CLKSRC_DIV2) with fine-grained divider.
+	 */
+	if (mmc->clock <= SD_EMMC_CLKSRC_24M) {
+		clk = SD_EMMC_CLKSRC_24M;
+		clk_src = CLK_SRC_24M;
+	} else {
+		clk = SD_EMMC_CLKSRC_DIV2;
+		clk_src = CLK_SRC_DIV2;
+	}
+	clk_div = DIV_ROUND_UP(clk, mmc->clock);
+	if (clk_div > CLK_MAX_DIV)
+		clk_div = CLK_MAX_DIV;
 
-    /* 只对SD卡限制频率 */
-    if (is_sd_card) {
-        if (mmc->clock > 25000000) {
-            printf("meson-mmc: SD card: limiting clock from %u to 25MHz\n", 
-                   mmc->clock);
-            mmc->clock = 25000000;
-        }
-    } else if (is_mmc_card) {
-        /* eMMC不做限制，但可以打印调试信息 */
-        printf("meson-mmc: eMMC card: allowing %u Hz\n", mmc->clock);
-    } else {
-        printf("meson-mmc: unknown card type\n");
-    }
-
-    /* 调整时钟源选择逻辑 */
-    if (mmc->clock <= 24000000) {
-        /* 24MHz及以下使用24MHz时钟源 */
-        clk = SD_EMMC_CLKSRC_24M;
-        clk_src = CLK_SRC_24M;
-    } else {
-        /* 24MHz以上使用500MHz时钟源并分频 */
-        clk = SD_EMMC_CLKSRC_DIV2;  // 500MHz
-        clk_src = CLK_SRC_DIV2;
-    }
-
-    /* 计算分频系数，确保不超过最大分频值 */
-    clk_div = DIV_ROUND_UP(clk, mmc->clock);
+	pr_info("meson-mmc: %s: clock %u Hz (src %u Hz, div %u, actual %u Hz)\n",
+		IS_SD(mmc) ? "SD" : "MMC", mmc->clock, clk, clk_div,
+		clk / clk_div);
 
 	/*
 	 * SM1 SoCs doesn't work fine over 50MHz with CLK_CO_PHASE_180
@@ -384,6 +367,24 @@ static int meson_mmc_probe(struct udevice *dev)
 		cfg->f_max = 6000000; /* 6 MHz */
 		cfg->b_max = 127; /* max 128 - 1 block */
 	}
+
+	/*
+	 * Clamp host capabilities to the per-controller max-frequency from DT
+	 * (parsed by mmc-uclass) so core MMC/SD mode selection never tries a
+	 * mode faster than the board's wiring can tolerate.
+	 */
+	if (cfg->f_max < 100000000)
+		cfg->host_caps &= ~(MMC_CAP(UHS_SDR50) | MMC_CAP(UHS_SDR104) |
+				    MMC_CAP(UHS_DDR50) | MMC_CAP(MMC_HS_200) |
+				    MMC_CAP(MMC_HS_400) | MMC_CAP(MMC_HS_400_ES));
+	if (cfg->f_max < 52000000)
+		cfg->host_caps &= ~(MMC_CAP(MMC_HS_52) | MMC_CAP(MMC_DDR_52));
+	if (cfg->f_max < 50000000)
+		cfg->host_caps &= ~(MMC_CAP(SD_HS) | MMC_CAP(UHS_SDR25));
+	if (cfg->f_max < 26000000)
+		cfg->host_caps &= ~MMC_CAP(MMC_HS);
+	if (cfg->f_max <= 25000000)
+		cfg->host_caps &= ~UHS_CAPS;
 
 	mmc->priv = pdata;
 	upriv->mmc = mmc;
