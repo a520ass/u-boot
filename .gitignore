@@ -142,3 +142,5 @@ __pycache__
 
 # Clang's compilation database file
 /compile_commands.json
+/out/
+net/lwip/httpd_page.c
