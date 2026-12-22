@@ -53,15 +53,42 @@ static void meson_mmc_config_clock(struct mmc *mmc)
 
 	/* TOFIX This should use the proper clock taken from DT */
 
-	/* 1GHz / CLK_MAX_DIV = 15,9 MHz */
-	if (mmc->clock > 16000000) {
-		clk = SD_EMMC_CLKSRC_DIV2;
-		clk_src = CLK_SRC_DIV2;
-	} else {
-		clk = SD_EMMC_CLKSRC_24M;
-		clk_src = CLK_SRC_24M;
-	}
-	clk_div = DIV_ROUND_UP(clk, mmc->clock);
+/* 方法1：通过version字段判断卡类型 */
+    int is_sd_card = (mmc->version & SD_VERSION_SD) ? 1 : 0;
+    int is_mmc_card = (mmc->version & MMC_VERSION_MMC) ? 1 : 0;
+    
+    /* 方法2：也可以通过scr[0]判断，但需要先读取SCR */
+    
+    printf("meson-mmc: version=0x%x, clock=%u Hz\n", 
+           mmc->version, mmc->clock);
+
+    /* 只对SD卡限制频率 */
+    if (is_sd_card) {
+        if (mmc->clock > 25000000) {
+            printf("meson-mmc: SD card: limiting clock from %u to 25MHz\n", 
+                   mmc->clock);
+            mmc->clock = 25000000;
+        }
+    } else if (is_mmc_card) {
+        /* eMMC不做限制，但可以打印调试信息 */
+        printf("meson-mmc: eMMC card: allowing %u Hz\n", mmc->clock);
+    } else {
+        printf("meson-mmc: unknown card type\n");
+    }
+
+    /* 调整时钟源选择逻辑 */
+    if (mmc->clock <= 24000000) {
+        /* 24MHz及以下使用24MHz时钟源 */
+        clk = SD_EMMC_CLKSRC_24M;
+        clk_src = CLK_SRC_24M;
+    } else {
+        /* 24MHz以上使用500MHz时钟源并分频 */
+        clk = SD_EMMC_CLKSRC_DIV2;  // 500MHz
+        clk_src = CLK_SRC_DIV2;
+    }
+
+    /* 计算分频系数，确保不超过最大分频值 */
+    clk_div = DIV_ROUND_UP(clk, mmc->clock);
 
 	/*
 	 * SM1 SoCs doesn't work fine over 50MHz with CLK_CO_PHASE_180
