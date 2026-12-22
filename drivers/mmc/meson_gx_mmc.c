@@ -341,7 +341,7 @@ static int meson_mmc_probe(struct udevice *dev)
 	struct mmc *mmc = &pdata->mmc;
 	struct mmc_config *cfg = &pdata->cfg;
 	struct clk_bulk clocks;
-	uint32_t val;
+	uint32_t val, f_max;
 	int ret;
 
 	/* Enable the clocks feeding the MMC controller */
@@ -369,22 +369,25 @@ static int meson_mmc_probe(struct udevice *dev)
 	}
 
 	/*
-	 * Clamp host capabilities to the per-controller max-frequency from DT
-	 * (parsed by mmc-uclass) so core MMC/SD mode selection never tries a
-	 * mode faster than the board's wiring can tolerate.
+	 * Clamp host capabilities only when the board explicitly specifies
+	 * max-frequency in DT, so core MMC/SD mode selection never tries a
+	 * mode faster than the board's wiring can tolerate. Boards without
+	 * this property keep the controller's default capabilities.
 	 */
-	if (cfg->f_max < 100000000)
-		cfg->host_caps &= ~(MMC_CAP(UHS_SDR50) | MMC_CAP(UHS_SDR104) |
-				    MMC_CAP(UHS_DDR50) | MMC_CAP(MMC_HS_200) |
-				    MMC_CAP(MMC_HS_400) | MMC_CAP(MMC_HS_400_ES));
-	if (cfg->f_max < 52000000)
-		cfg->host_caps &= ~(MMC_CAP(MMC_HS_52) | MMC_CAP(MMC_DDR_52));
-	if (cfg->f_max < 50000000)
-		cfg->host_caps &= ~(MMC_CAP(SD_HS) | MMC_CAP(UHS_SDR25));
-	if (cfg->f_max < 26000000)
-		cfg->host_caps &= ~MMC_CAP(MMC_HS);
-	if (cfg->f_max <= 25000000)
-		cfg->host_caps &= ~UHS_CAPS;
+	if (!dev_read_u32(dev, "max-frequency", &f_max)) {
+		if (f_max < 100000000)
+			cfg->host_caps &= ~(MMC_CAP(UHS_SDR50) | MMC_CAP(UHS_SDR104) |
+					    MMC_CAP(UHS_DDR50) | MMC_CAP(MMC_HS_200) |
+					    MMC_CAP(MMC_HS_400) | MMC_CAP(MMC_HS_400_ES));
+		if (f_max < 52000000)
+			cfg->host_caps &= ~(MMC_CAP(MMC_HS_52) | MMC_CAP(MMC_DDR_52));
+		if (f_max < 50000000)
+			cfg->host_caps &= ~(MMC_CAP(SD_HS) | MMC_CAP(UHS_SDR25));
+		if (f_max < 26000000)
+			cfg->host_caps &= ~MMC_CAP(MMC_HS);
+		if (f_max <= 25000000)
+			cfg->host_caps &= ~UHS_CAPS;
+	}
 
 	mmc->priv = pdata;
 	upriv->mmc = mmc;
