@@ -103,8 +103,51 @@ static void usb_crm_force_on(void)
 	udelay(1000);
 }
 
+/*
+ * GE PHY reference clock.
+ *
+ * The vendor U-Boot programs this fractional PLL right before "Net:" init
+ * (inside its ref_clk_set()).  It feeds the reference clock of the four
+ * ZX5201 GE PHYs.  Without it the PHYs still answer on MDIO, but their PMD
+ * side never comes up, so every port reports a bogus link state.
+ *
+ * Field layout and the final values were recovered two independent ways:
+ *   1. disassembly of the vendor 2013.04 U-Boot pll_cfg_fractional (47F2EC50)
+ *   2. reading back the registers on hardware right after the vendor U-Boot
+ *      configured them:
+ *        0x94000050 = 0x0004176b  FBDIV=1 PD=0x5d bits[5:3]=5 bits[6:4]=3
+ *        0x94000054 = 0x144fdf3b  frac=0x4fdf3b bit28=1 bit26=1
+ */
+static void zx_ge_ref_clk_set(void)
+{
+	void __iomem *pll = (void __iomem *)0x94000050;
+	u32 v;
+
+	/* assert reset, then program the integer part */
+	v = readl(pll); v |= BIT(31);                  writel(v, pll);
+	v = readl(pll); v &= ~BIT(27);                 writel(v, pll);
+	v = readl(pll); v &= ~BIT(24);                 writel(v, pll);
+	v = readl(pll); v &= ~GENMASK(25, 18);         v |= 1u << 18;   writel(v, pll);
+	v = readl(pll); v &= ~GENMASK(17, 6);          v |= 0x5du << 6; writel(v, pll);
+	v = readl(pll); v &= ~GENMASK(5, 3);           v |= 5u << 3;    writel(v, pll);
+	v = readl(pll); v &= ~GENMASK(6, 4);           v |= 3u << 4;    writel(v, pll);
+
+	/* fractional part and enable bits */
+	v = readl(pll + 4); v &= ~BIT(27);             writel(v, pll + 4);
+	v = readl(pll + 4); v |= BIT(28) | BIT(26);    writel(v, pll + 4);
+	v = readl(pll + 4); v &= ~(BIT(25) | BIT(24)); writel(v, pll + 4);
+	v = readl(pll + 4); v = (v & 0xff000000u) | 0x004fdf3bu;
+	writel(v, pll + 4);
+
+	mdelay(100);
+
+	/* release reset - the PLL starts here */
+	v = readl(pll); v &= ~BIT(31);                 writel(v, pll);
+}
+
 int board_init(void)
 {
+	zx_ge_ref_clk_set();
 	usb_crm_force_on();
 	return 0;
 }
