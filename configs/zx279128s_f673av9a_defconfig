@@ -34,6 +34,16 @@ CONFIG_DEBUG_UART_BASE=0x94404000
 CONFIG_DEBUG_UART_CLOCK=0
 CONFIG_BAUDRATE=115200
 
+# Serial recovery channel, pinned explicitly instead of relying on the
+# upstream defaults.  In U-Boot 2026.10 cmd/load.c registers loadb, loadx and
+# loady all inside a single #if defined(CONFIG_CMD_LOADB) block, so CMD_LOADB
+# is the only symbol that exists -- there is no CONFIG_CMD_LOADX or
+# CONFIG_CMD_LOADY to set.  This is the last-resort path to push a 2 MiB
+# f673av9a-mtdblock1 dump back over the UART when the Ethernet ports are dead.
+# loads (S-Record) needs LMB, which is already selected by the bootflow code.
+CONFIG_CMD_LOADB=y
+CONFIG_CMD_LOADS=y
+
 # Console / boot
 CONFIG_BOOTDELAY=3
 CONFIG_USE_BOOTARGS=y
